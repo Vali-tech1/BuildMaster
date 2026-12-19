@@ -1,7 +1,21 @@
+import type { SiteRole, ProjectStatus } from "@/data/supabaseProject.types";
+export const roleLabels: Record<SiteRole, string> = {
+  owner_admin: "Administrator",
+  project_manager: "Menaxher projekti",
+  site_supervisor: "Kryepunëtor",
+  worker: "Punëtor",
+  finance: "Financë",
+};
+export const statusLabels: Record<ProjectStatus, string> = {
+  "In Progress": "Në zhvillim",
+  Planned: "Planifikuar",
+  Delayed: "Me vonesë",
+  Completed: "Përfunduar",
+};
 const currencyFormatter = new Intl.NumberFormat("en-IE", {
   style: "currency",
   currency: "EUR",
-  maximumFractionDigits: 0,
+  maximumFractionDigits: 2,
 });
 
 const dateFormatter = new Intl.DateTimeFormat("en-GB", {
@@ -27,6 +41,9 @@ export function calculateProjectProgress(progressPercent: number) {
   return Math.round(Math.min(100, Math.max(0, progressPercent)));
 }
 
-export function calculateRemainingBudget(totalBudget: number, expenses: number) {
+export function calculateRemainingBudget(
+  totalBudget: number,
+  expenses: number,
+) {
   return totalBudget - expenses;
 }

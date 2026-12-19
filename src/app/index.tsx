@@ -1,14 +1,15 @@
 import { ConstructionProjectCard } from "@/components/ConstructionProjectCard";
 import { ButoniDil } from "@/components/ButoniDil";
-import { artikujt } from "@/data/artikujt";
+import { statusLabels } from "@/utils/construction-project";
 import { createProject, getProjects } from "@/data/projects";
+import { getMyOrganizations } from "@/data/organizations";
 import type { ProjectSection } from "@/data/constructionProject.types";
 import type {
   ProjectStatus,
   SupabaseProject,
 } from "@/data/supabaseProject.types";
-import { Link, Stack, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { Stack, useFocusEffect, useRouter } from "expo-router";
+import { useCallback, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
@@ -19,6 +20,7 @@ import {
   RefreshControl,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   useColorScheme,
@@ -32,8 +34,8 @@ type ProjectForm = {
   description: string;
   status: ProjectStatus;
   progress: string;
+  requireLocation: boolean;
   budget: string;
-  expenses: string;
 };
 
 const initialForm: ProjectForm = {
@@ -42,8 +44,8 @@ const initialForm: ProjectForm = {
   description: "",
   status: "Planned",
   progress: "0",
+  requireLocation: false,
   budget: "0",
-  expenses: "0",
 };
 
 const projectStatuses: ProjectStatus[] = [
@@ -64,57 +66,66 @@ export default function Index() {
   const [form, setForm] = useState<ProjectForm>(initialForm);
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [canManageProjects, setCanManageProjects] = useState(false);
+  const [activeOrganizationId, setActiveOrganizationId] = useState<
+    string | null
+  >(null);
 
+  const [company, setCompany] = useState("");
+  const [search, setSearch] = useState("");
+  const request = useRef(0);
   const loadProjects = useCallback(async () => {
+    const id = ++request.current;
     setRefreshing(true);
     setError(null);
-
     try {
-      setProjects(await getProjects());
+      const companies = await getMyOrganizations();
+      if (id !== request.current) return;
+      const active = companies.find((o) => o.is_default) ?? companies[0];
+      if (!active) {
+        setProjects([]);
+        setCompany("");
+        setCanManageProjects(false);
+        router.replace("/kompania");
+        return;
+      }
+      const list = await getProjects(active.organization_id);
+      if (id !== request.current) return;
+      setCompany(active.organization_name);
+      setActiveOrganizationId(active.organization_id);
+      setCanManageProjects(active.organization_role === "owner_admin");
+      setProjects(list);
     } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Nuk u arrit të ngarkohen projektet.",
-      );
+      if (id === request.current) {
+        setProjects([]);
+        setCompany("");
+        setCanManageProjects(false);
+        setError(
+          cause instanceof Error ? cause.message : "Projektet nuk u ngarkuan.",
+        );
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (id === request.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-
-    getProjects()
-      .then((data) => {
-        if (active) {
-          setProjects(data);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : "Nuk u arrit të ngarkohen projektet.",
-          );
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
-
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  function navigateToProjectSection(section: ProjectSection, projectId: string) {
+  }, [router]);
+  useFocusEffect(
+    useCallback(() => {
+      setSearch("");
+      void loadProjects();
+      return () => {
+        request.current++;
+      };
+    }, [loadProjects]),
+  );
+  function navigateToProjectSection(
+    section: ProjectSection,
+    projectId: string,
+  ) {
     router.push({
-      pathname: "/projects/[section]",
+      pathname: "./projects/[section]",
       params: { section, id: projectId },
     });
   }
@@ -122,8 +133,18 @@ export default function Index() {
   async function handleCreateProject() {
     const name = form.name.trim();
     const progress = Number(form.progress);
-    const budget = Number(form.budget);
-    const expenses = Number(form.expenses);
+    const budget = Number(form.budget.replace(",", "."));
+    if (!activeOrganizationId || saving) return;
+    if (
+      name.length > 160 ||
+      form.location.length > 240 ||
+      form.description.length > 3000
+    ) {
+      setFormError(
+        "Maksimumi 160 karaktere për emrin, 240 për adresën dhe 3000 për përshkrimin.",
+      );
+      return;
+    }
 
     if (!name) {
       setFormError("Emri i projektit është i detyrueshëm.");
@@ -131,16 +152,17 @@ export default function Index() {
     }
 
     if (
+      !/^\d{1,3}$/.test(form.progress.trim()) ||
+      !/^\d+([.,]\d{1,2})?$/.test(form.budget.trim()) ||
+      budget >= 1e10 ||
       !Number.isInteger(progress) ||
       progress < 0 ||
       progress > 100 ||
       !Number.isFinite(budget) ||
-      budget < 0 ||
-      !Number.isFinite(expenses) ||
-      expenses < 0
+      budget < 0
     ) {
       setFormError(
-        "Progresi duhet të jetë 0–100; buxheti dhe shpenzimet nuk mund të jenë negative.",
+        "Progresi duhet të jetë 0–100 dhe buxheti pozitiv ose zero, me deri në dy shifra pas presjes.",
       );
       return;
     }
@@ -148,16 +170,18 @@ export default function Index() {
     setSaving(true);
     setFormError(null);
     try {
-      const createdProject = await createProject({
+      await createProject({
+        organizationId: activeOrganizationId,
+        requireLocation: form.requireLocation,
         name,
         location: form.location.trim() || null,
         description: form.description.trim() || null,
         status: form.status,
         progress,
         budget,
-        expenses,
       });
-      setProjects((current) => [createdProject, ...current]);
+      setSearch("");
+      void loadProjects();
       setForm(initialForm);
       setFormVisible(false);
     } catch (cause) {
@@ -202,7 +226,11 @@ export default function Index() {
 
     return (
       <Text style={[styles.stateText, isDark && styles.mutedDark]}>
-        Nuk ka projekte në Supabase.
+        {search
+          ? "Nuk u gjet projekt me këtë emër ose adresë."
+          : canManageProjects
+            ? "Krijo projektin e parë dhe më pas cakto punonjësit te Ekipi."
+            : "Nuk të është caktuar ende një projekt. Kontakto administratorin."}
       </Text>
     );
   }
@@ -221,7 +249,11 @@ export default function Index() {
           styles.container,
           { backgroundColor: isDark ? "#0e151d" : "#f5f7fa" },
         ]}
-        data={projects}
+        data={projects.filter((p) =>
+          (p.name + " " + (p.location ?? ""))
+            .toLowerCase()
+            .includes(search.trim().toLowerCase()),
+        )}
         keyExtractor={(item) => item.id}
         refreshControl={
           <RefreshControl
@@ -232,31 +264,89 @@ export default function Index() {
         }
         ListHeaderComponent={
           <View style={styles.header}>
-            <Text style={[styles.titulli, isDark && styles.textDark]}>
-              BuildMaster
-            </Text>
-            <Text style={[styles.pershkrimi, isDark && styles.mutedDark]}>
-              Përmbledhje e projekteve ndërtimore
-            </Text>
-            <ButoniDil />
+            <View style={styles.topBar}>
+              <View style={styles.titleBlock}>
+                <Text style={[styles.titulli, isDark && styles.textDark]}>
+                  BuildMaster
+                </Text>
+                <Text style={[styles.pershkrimi, isDark && styles.mutedDark]}>
+                  {company || "Projektet e ndërtimit"}
+                </Text>
+              </View>
+              <View style={styles.headerActions}>
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push("./kompania")}
+                  style={styles.companyButton}
+                >
+                  <Text style={styles.companyButtonText}>Ekipi</Text>
+                </Pressable>
+                <ButoniDil />
+              </View>
+            </View>
+            {!!projects.length && (
+              <View style={styles.overview}>
+                {[
+                  ["Në zhvillim", "In Progress"],
+                  ["Me vonesë", "Delayed"],
+                  ["Përfunduar", "Completed"],
+                ].map(([caption, status]) => (
+                  <View key={status} style={{ flex: 1 }}>
+                    <Text
+                      style={{
+                        color: status === "Delayed" ? "#ffc681" : "#ffffff",
+                        fontSize: 22,
+                        fontWeight: "700",
+                      }}
+                    >
+                      {projects.filter((p) => p.status === status).length}
+                    </Text>
+                    <Text
+                      style={{ color: "#d8e5f2", fontSize: 12, marginTop: 4 }}
+                    >
+                      {caption}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            )}
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, isDark && styles.textDark]}>
-                Projektet
+                Projektet · {projects.length}
               </Text>
-              <Pressable
-                accessibilityRole="button"
-                onPress={() => {
-                  setFormError(null);
-                  setFormVisible(true);
-                }}
-                style={({ pressed }) => [
-                  styles.addButton,
-                  pressed && styles.pressed,
-                ]}
-              >
-                <Text style={styles.addButtonText}>+ Shto projekt</Text>
-              </Pressable>
+              {canManageProjects && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => {
+                    setFormError(null);
+                    setFormVisible(true);
+                  }}
+                  style={({ pressed }) => [
+                    styles.addButton,
+                    pressed && styles.pressed,
+                  ]}
+                >
+                  <Text style={styles.addButtonText}>+ Shto projekt</Text>
+                </Pressable>
+              )}
             </View>
+            {projects.length > 1 && (
+              <TextInput
+                placeholder="Kërko projekt ose adresë"
+                placeholderTextColor="#8595a8"
+                accessibilityLabel="Kërko projekt ose adresë"
+                value={search}
+                onChangeText={setSearch}
+                style={{
+                  color: isDark ? "#fff" : "#1e293b",
+                  backgroundColor: isDark ? "#17212b" : "white",
+                  paddingHorizontal: 16,
+                  minHeight: 46,
+                  borderRadius: 12,
+                  marginTop: 12,
+                }}
+              />
+            )}
             {error && projects.length > 0 && (
               <Text style={[styles.errorText, isDark && styles.errorTextDark]}>
                 {error}
@@ -274,23 +364,15 @@ export default function Index() {
         )}
         ListEmptyComponent={renderEmptyState}
         ListFooterComponent={
-          <View style={styles.articles}>
-            <Text style={[styles.sectionTitle, isDark && styles.textDark]}>
-              Artikujt
+          <Pressable
+            accessibilityRole="link"
+            onPress={() => router.push("./privatesia")}
+            style={{ padding: 18 }}
+          >
+            <Text style={[styles.stateText, isDark && styles.mutedDark]}>
+              Privatësia e të dhënave
             </Text>
-            {artikujt.map((item) => (
-              <Link
-                key={item.id}
-                style={[styles.rreshti, isDark && styles.rreshtiDark]}
-                href={{
-                  pathname: "/artikull/[id]",
-                  params: { id: item.id },
-                }}
-              >
-                {item.titulli}
-              </Link>
-            ))}
-          </View>
+          </Pressable>
         }
       />
       <Modal
@@ -305,12 +387,7 @@ export default function Index() {
           behavior={Platform.OS === "ios" ? "padding" : undefined}
           style={styles.modalBackdrop}
         >
-          <View
-            style={[
-              styles.formSheet,
-              isDark && styles.formSheetDark,
-            ]}
-          >
+          <View style={[styles.formSheet, isDark && styles.formSheetDark]}>
             <ScrollView
               contentContainerStyle={styles.formContent}
               keyboardShouldPersistTaps="handled"
@@ -319,12 +396,15 @@ export default function Index() {
                 Shto projekt të ri
               </Text>
               <Text style={[styles.formNotice, isDark && styles.mutedDark]}>
-                Projekti ruhet në Supabase; qasja kufizohet nga politikat RLS.
+                Kompania aktive · {company}. Regjistro shpenzimet veçmas që të
+                mbeten të lidhura me përfituesin dhe arsyen.
               </Text>
               <FormField
                 label="Emri i projektit *"
                 value={form.name}
-                onChangeText={(name) => setForm((current) => ({ ...current, name }))}
+                onChangeText={(name) =>
+                  setForm((current) => ({ ...current, name }))
+                }
                 isDark={isDark}
               />
               <FormField
@@ -353,7 +433,9 @@ export default function Index() {
                     accessibilityRole="button"
                     accessibilityState={{ selected: form.status === status }}
                     key={status}
-                    onPress={() => setForm((current) => ({ ...current, status }))}
+                    onPress={() =>
+                      setForm((current) => ({ ...current, status }))
+                    }
                     style={[
                       styles.statusOption,
                       isDark && styles.statusOptionDark,
@@ -364,10 +446,11 @@ export default function Index() {
                       style={[
                         styles.statusOptionText,
                         isDark && styles.mutedDark,
-                        form.status === status && styles.statusOptionTextSelected,
+                        form.status === status &&
+                          styles.statusOptionTextSelected,
                       ]}
                     >
-                      {status}
+                      {statusLabels[status]}
                     </Text>
                   </Pressable>
                 ))}
@@ -390,17 +473,28 @@ export default function Index() {
                 isDark={isDark}
                 keyboardType="decimal-pad"
               />
-              <FormField
-                label="Shpenzimet (€)"
-                value={form.expenses}
-                onChangeText={(expenses) =>
-                  setForm((current) => ({ ...current, expenses }))
-                }
-                isDark={isDark}
-                keyboardType="decimal-pad"
-              />
+              <View style={[styles.sectionHeader, { gap: 8 }]}>
+                <Text
+                  style={[
+                    styles.fieldLabel,
+                    { flex: 1 },
+                    isDark && styles.textDark,
+                  ]}
+                >
+                  Kërko vendndodhjen me çdo raport ditor
+                </Text>
+                <Switch
+                  accessibilityLabel="Kërko vendndodhjen"
+                  value={form.requireLocation}
+                  onValueChange={(requireLocation) =>
+                    setForm((f) => ({ ...f, requireLocation }))
+                  }
+                />
+              </View>
               {formError && (
-                <Text style={[styles.formError, isDark && styles.errorTextDark]}>
+                <Text
+                  style={[styles.formError, isDark && styles.errorTextDark]}
+                >
                   {formError}
                 </Text>
               )}
@@ -409,9 +503,14 @@ export default function Index() {
                   accessibilityRole="button"
                   disabled={saving}
                   onPress={() => setFormVisible(false)}
-                  style={[styles.cancelButton, isDark && styles.cancelButtonDark]}
+                  style={[
+                    styles.cancelButton,
+                    isDark && styles.cancelButtonDark,
+                  ]}
                 >
-                  <Text style={[styles.cancelButtonText, isDark && styles.textDark]}>
+                  <Text
+                    style={[styles.cancelButtonText, isDark && styles.textDark]}
+                  >
                     Anulo
                   </Text>
                 </Pressable>
@@ -453,7 +552,9 @@ function FormField({
 }) {
   return (
     <View style={styles.field}>
-      <Text style={[styles.fieldLabel, isDark && styles.mutedDark]}>{label}</Text>
+      <Text style={[styles.fieldLabel, isDark && styles.mutedDark]}>
+        {label}
+      </Text>
       <TextInput
         accessibilityLabel={label}
         keyboardType={keyboardType}
@@ -486,6 +587,32 @@ const styles = StyleSheet.create({
   header: {
     width: "100%",
   },
+  overview: {
+    backgroundColor: "#142a41",
+    borderRadius: 16,
+    padding: 18,
+    flexDirection: "row",
+    gap: 8,
+    marginVertical: 14,
+  },
+  topBar: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  headerActions: {
+    alignItems: "flex-end",
+    gap: 8,
+  },
+  companyButton: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: "#355d86",
+  },
+  companyButtonText: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
+  titleBlock: { flex: 1 },
   titulli: {
     color: "#1e293b",
     fontSize: 28,
@@ -643,18 +770,6 @@ const styles = StyleSheet.create({
   },
   disabledButton: { opacity: 0.65 },
   saveButtonText: { color: "#ffffff", fontWeight: "700" },
-  articles: { marginTop: 20 },
-  rreshti: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: "#d9e1e8",
-    paddingVertical: 16,
-    color: "#34495e",
-    fontSize: 15,
-  },
   textDark: { color: "#f1f5f9" },
   mutedDark: { color: "#a4b1bf" },
-  rreshtiDark: {
-    borderBottomColor: "#334250",
-    color: "#d8e2ec",
-  },
 });

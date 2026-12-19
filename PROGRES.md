@@ -1,30 +1,41 @@
 # Progresi i BuildMaster
 
-Përditësuar më 4 nëntor 2026.
+Përditësuar më 14 dhjetor 2026.
 
-## Çka punon
+## Në aplikacion
 
-- Aplikacioni ngarkon listën e projekteve demo nga Supabase dhe paraqet gjendjet e ngarkimit, gabimit dhe listës së zbrazët, si dhe rifreskimin.
-- Mund të shtohet projekt demo nga aplikacioni. Formulari kontrollon emrin, progresin, buxhetin dhe shpenzimet para ruajtjes në Supabase.
-- Kartela e projektit paraqet statusin, progresin, buxhetin, shpenzimet dhe buxhetin e mbetur.
-- Ekranet e detajeve dhe financave marrin projektin e zgjedhur nga Supabase.
-- Tabela `public.projects`, politikat RLS dhe pesë projektet fiktive janë krijuar dhe verifikuar në projektin ekzistues Supabase më 4 nëntor 2026.
+- Hyrja, regjistrimi, rikthimi i fjalëkalimit dhe ruajtja e sesionit me Supabase
+  Auth.
+- Lista e projekteve me gjendje ngarkimi/gabimi, rifreskim, progres, status,
+  buxhet dhe total shpenzimesh sipas rolit.
+- Krijimi i kompanisë, pranimi i ftesës dhe caktimi i roleve të projektit.
+- Raporte ditore me përshkrim pune, progres, shpenzime përmbledhëse, probleme
+  dhe deri në pesë fotografi.
+- Regjistër shpenzimesh me përfitues, arsye, kategori, tregues të shpenzimit
+  të paplanifikuar, foto JPG të faturës dhe vendim miratimi/refuzimi.
 
-Të dhënat e tanishme janë vetëm demo. Leja publike për shtimin e projekteve vlen vetëm për të dhëna fiktive; mos ruani të dhëna reale ose të ndjeshme.
+## Migrimet dhe konfigurimi
 
-## Çka bëri agjenti deri tani
+Migrimet për projektet, pronësinë dhe raportet ditore janë dokumentuar në
+`supabase/migrations/`. Migrimi i kompanive/roleve
+`20261214190000_company_memberships.sql` duhet verifikuar në databazën e
+synuar. Migrimi i regjistrit financiar
+`20261214200000_project_expense_ledger.sql` varet prej tij dhe po ashtu duhet
+zbatuar para përdorimit të regjistrit. Kontrollo databazën dhe RLS para
+zbatimit; mos i ekzekuto verbërisht migrimet në instalimin ekzistues.
 
-- Lidhi panelin e projekteve me Supabase dhe shtoi pyetjet e tipizuara për listimin, marrjen dhe krijimin e projekteve.
-- Shtoi formularin për krijimin e projekteve demo dhe kartelat me përmbledhjen e projektit.
-- Shtoi pamjet e detajeve dhe financave, konfigurimin e bazës së të dhënave me migrim/seed, si dhe përditësoi dokumentacionin e projektit.
-- E la ekranin e raporteve ditore si gjendje bosh; krijimi dhe ruajtja e raporteve nuk janë implementuar.
+## Ende për t'u plotësuar
 
-## Çka mungon
+- Ndryshimi i kontrolluar i të dhënave të projektit dhe arkivimi i projektit.
+- Raportet e eksportueshme dhe filtrat e avancuar për historikun.
+- Njoftimet për raporte të reja dhe shpenzime që presin shqyrtim.
+- Përkthimi i plotë dhe i qëndrueshëm i ndërfaqes.
+- Verifikimi praktik i të gjitha roleve në databazën e synuar dhe në pajisje iOS
+  dhe Android.
 
-- Krijimi dhe ruajtja e raporteve ditore të kantierit, historiku i progresit dhe bashkëngjitja e fotografive.
-- Regjistrimi i shpenzimeve të reja dhe përditësimi i projekteve.
-- Autentikimi dhe kufizimi i qasjes sipas kompanisë; aplikacioni nuk është gati për të dhëna reale.
+## Kufizime të njohura të të dhënave
 
-## Hapi tjetër
-
-Përcakto skemën dhe politikat e sigurisë për raportet ditore, pastaj implemento krijimin, ruajtjen dhe listimin e raporteve për projekt. Verifiko rrjedhën në aplikacion me të dhëna demo; fotografitë dhe historiku i progresit mund të shtohen në fazën pasuese.
+Shpenzimet e vjetra që ruhen vetëm si total në projekt ose në raportet ditore
+nuk përmbajnë domosdoshmërisht përfitues dhe kategori. Ato mbeten pjesë e
+totalit bazë; regjistri i ri ruan vetëm shpenzimet e regjistruara pas migrimit.
+Mos i trajto vlerat demo si të dhëna reale.

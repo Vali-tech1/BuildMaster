@@ -1,38 +1,59 @@
 {
   "expo": {
-    "name": "projekti-im",
+    "name": "BuildMaster",
     "slug": "projekti-im",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/buildmaster-icon.png",
     "scheme": "projektiim",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/images/buildmaster-icon.png",
+      "bundleIdentifier": "com.buildmaster.kantieri"
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
-        "backgroundImage": "./assets/images/android-icon-background.png",
-        "monochromeImage": "./assets/images/android-icon-monochrome.png"
+        "backgroundColor": "#142a41",
+        "foregroundImage": "./assets/images/buildmaster-foreground.png",
+        "monochromeImage": "./assets/images/buildmaster-mono.png"
       },
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.buildmaster.kantieri",
+      "versionCode": 1
     },
     "web": {
       "output": "static",
-      "favicon": "./assets/images/favicon.png"
+      "favicon": "./assets/images/buildmaster-favicon.png"
     },
     "plugins": [
       "expo-router",
       [
+        "expo-image-picker",
+        {
+          "photosPermission": "Zgjidh fotografi për raportin e punës ose faturën.",
+          "cameraPermission": "Fotografo punimet ose faturën e projektit.",
+          "microphonePermission": false
+        }
+      ],
+      [
         "expo-splash-screen",
         {
-          "backgroundColor": "#208AEF",
-          "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "backgroundColor": "#142a41",
+          "image": "./assets/images/buildmaster-foreground.png",
+          "imageWidth": 168
         }
-      ]
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "Shto vendndodhjen një herë në raportin e këtij kantieri.",
+          "locationAlwaysAndWhenInUsePermission": false,
+          "locationAlwaysPermission": false
+        }
+      ],
+      "expo-image",
+      "expo-status-bar",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,

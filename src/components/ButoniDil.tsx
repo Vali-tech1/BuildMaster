@@ -1,22 +1,23 @@
-import { dilNgaLlogaria } from "@/lib/hyrja";
-import { getAuthErrorMessage } from "@/lib/hyrja-offline";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import { dilNgaLlogaria } from "@/data/hyrja";
 
 export function ButoniDil() {
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleSignOut() {
-    setBusy(true);
+    setLoading(true);
     setError(null);
 
     try {
       await dilNgaLlogaria();
     } catch (cause) {
-      setError(getAuthErrorMessage(cause));
+      setError(
+        cause instanceof Error ? cause.message : "Dalja dështoi. Provo përsëri.",
+      );
     } finally {
-      setBusy(false);
+      setLoading(false);
     }
   }
 
@@ -24,14 +25,14 @@ export function ButoniDil() {
     <View style={styles.container}>
       <Pressable
         accessibilityRole="button"
-        disabled={busy}
+        disabled={loading}
         onPress={() => void handleSignOut()}
         style={({ pressed }) => [
           styles.button,
-          (pressed || busy) && styles.dimmed,
+          (pressed || loading) && styles.buttonPressed,
         ]}
       >
-        <Text style={styles.buttonText}>{busy ? "Duke dalë..." : "Dil"}</Text>
+        <Text style={styles.buttonText}>{loading ? "Po del..." : "Dil"}</Text>
       </Pressable>
       {error && <Text style={styles.error}>{error}</Text>}
     </View>
@@ -39,17 +40,17 @@ export function ButoniDil() {
 }
 
 const styles = StyleSheet.create({
-  container: { alignItems: "flex-end", marginBottom: 16 },
+  container: { alignItems: "flex-end" },
   button: {
-    minHeight: 40,
-    justifyContent: "center",
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
     borderRadius: 10,
-    backgroundColor: "#e7edf3",
+    backgroundColor: "#8f3535",
   },
-  buttonText: { color: "#26384a", fontSize: 14, fontWeight: "700" },
-  dimmed: { opacity: 0.65 },
+  buttonPressed: { opacity: 0.7 },
+  buttonText: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
   error: {
+    maxWidth: 240,
     marginTop: 6,
     color: "#a33b32",
     fontSize: 12,

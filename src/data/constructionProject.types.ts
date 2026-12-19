@@ -3,7 +3,7 @@ export type ConstructionProjectStatus =
   | "Completed"
   | "Delayed";
 
-export type ProjectSection = "details" | "finances" | "reports";
+export type ProjectSection = "details" | "finances" | "reports" | "expenses";
 
 export type ConstructionProject = {
   id: string;

@@ -11,11 +11,12 @@ import {
   useColorScheme,
   View,
 } from "react-native";
-import type {
-  SupabaseProject,
-} from "@/data/supabaseProject.types";
+import type { SupabaseProject } from "@/data/supabaseProject.types";
 import type { ProjectSection } from "@/data/constructionProject.types";
 import {
+  statusLabels,
+  roleLabels,
+  formatProjectDate,
   calculateProjectProgress,
   calculateRemainingBudget,
   formatProjectCurrency,
@@ -58,30 +59,25 @@ export function ConstructionProjectCard({
   const styles = useMemo(() => createStyles(isDark), [isDark]);
   const [menuVisible, setMenuVisible] = useState(false);
   const progress = calculateProjectProgress(project.progress);
-  const remainingBudget = calculateRemainingBudget(
-    project.budget,
-    project.expenses,
-  );
+  const canViewFinances = project.budget !== null && project.expenses !== null;
+  const remainingBudget =
+    project.budget !== null && project.expenses !== null
+      ? calculateRemainingBudget(project.budget, project.expenses)
+      : null;
   const progressWidth = `${progress}%` as `${number}%`;
   const status = statusStyles[project.status];
 
   function shareProject() {
     setMenuVisible(false);
     void Share.share({
-      message: `${project.name} · ${project.location} · ${progress}% complete`,
+      message: `${project.name} · ${project.location ?? ""} · ${progress}% përfunduar`,
     }).catch(() => {
-      Alert.alert("Unable to share", "Please try sharing the project again.");
+      Alert.alert("Ndarja dështoi", "Provo përsëri.");
     });
   }
 
   return (
     <View style={styles.card}>
-      {project.is_demo && (
-        <View style={styles.demoBadge}>
-          <Text style={styles.demoBadgeText}>SAMPLE PROJECT</Text>
-        </View>
-      )}
-
       <View style={styles.heading}>
         <View style={styles.headingCopy}>
           <Text style={styles.projectName}>{project.name}</Text>
@@ -93,12 +89,12 @@ export function ConstructionProjectCard({
               size={16}
             />
             <Text style={styles.locationText}>
-              {project.location ?? "Location not provided"}
+              {project.location ?? "Lokacioni nuk është dhënë"}
             </Text>
           </View>
         </View>
         <Pressable
-          accessibilityLabel="More project actions"
+          accessibilityLabel="Veprimet e projektit"
           accessibilityRole="button"
           hitSlop={6}
           onPress={() => setMenuVisible(true)}
@@ -117,119 +113,129 @@ export function ConstructionProjectCard({
       </View>
 
       <View
-        style={[
-          styles.statusBadge,
-          { backgroundColor: status.background },
-        ]}
+        style={[styles.statusBadge, { backgroundColor: status.background }]}
       >
         <View style={[styles.statusDot, { backgroundColor: status.dot }]} />
         <Text style={[styles.statusText, { color: status.text }]}>
-          {project.status}
+          {statusLabels[project.status]}
         </Text>
       </View>
 
-      <View style={styles.preview}>
-        <View style={styles.previewPlaceholder}>
-          <View style={styles.previewIcon}>
-            <ProjectIcon
-              ios="building.2.fill"
-              material="apartment"
-              color="#e7edf4"
-              size={34}
-            />
-          </View>
-          <View style={styles.previewCopy}>
-            <Text style={styles.previewEyebrow}>PROJECT PREVIEW</Text>
-            <Text style={styles.previewTitle}>Construction project</Text>
-            <Text style={styles.previewCaption}>{project.status}</Text>
-          </View>
-          <ProjectIcon
-            ios="hammer.fill"
-            material="construction"
-            color="#aab9ca"
-            size={22}
-          />
-        </View>
-      </View>
-
+      <Text style={[styles.descriptionText, { marginTop: 10 }]}>
+        {project.is_demo ? "DEMO · " : ""}
+        {roleLabels[project.my_role]}
+        {project.my_role !== "finance" &&
+          (project.last_report
+            ? "  ·  " +
+              project.report_count +
+              " raporte  ·  I fundit më " +
+              formatProjectDate(project.last_report)
+            : "  ·  Ende pa raport")}
+      </Text>
       {project.description && (
         <>
-          <SectionHeading title="Project information" styles={styles} />
+          <SectionHeading title="Rreth projektit" styles={styles} />
           <Text style={styles.descriptionText}>{project.description}</Text>
         </>
       )}
 
-      <SectionHeading title="Financial overview" styles={styles} />
-      <View style={styles.financialGrid}>
-        <FinancialMetric
-          label="Total budget"
-          value={formatProjectCurrency(project.budget)}
-          styles={styles}
-        />
-        <FinancialMetric
-          label="Total expenses"
-          value={formatProjectCurrency(project.expenses)}
-          styles={styles}
-        />
-        <View style={[styles.remainingMetric, styles.metricFullWidth]}>
-          <Text style={styles.metricLabel}>Remaining budget</Text>
-          <Text style={styles.remainingValue}>
-            {formatProjectCurrency(remainingBudget)}
-          </Text>
-        </View>
-      </View>
+      {canViewFinances &&
+        project.budget !== null &&
+        project.expenses !== null &&
+        remainingBudget !== null && (
+          <>
+            <SectionHeading title="Pasqyra financiare" styles={styles} />
+            <View style={styles.financialGrid}>
+              <FinancialMetric
+                label="Buxheti total"
+                value={formatProjectCurrency(project.budget)}
+                styles={styles}
+              />
+              <FinancialMetric
+                label="Shpenzime + në pritje"
+                value={formatProjectCurrency(project.expenses)}
+                styles={styles}
+              />
+              <View style={[styles.remainingMetric, styles.metricFullWidth]}>
+                <Text style={styles.metricLabel}>Buxheti i mbetur</Text>
+                <Text
+                  style={[
+                    styles.remainingValue,
+                    remainingBudget < 0 && { color: "#cd572b" },
+                  ]}
+                >
+                  {formatProjectCurrency(remainingBudget)}
+                </Text>
+              </View>
+            </View>
+          </>
+        )}
 
       <View style={styles.progressSection}>
         <View style={styles.sectionTitleRow}>
-          <Text style={styles.sectionTitle}>Project progress</Text>
+          <Text style={styles.sectionTitle}>Progresi i projektit</Text>
           <Text style={styles.progressValue}>{progress}%</Text>
         </View>
         <View
           accessibilityRole="progressbar"
-          accessibilityLabel="Project progress"
+          accessibilityLabel="Progresi i projektit"
           accessibilityValue={{ min: 0, max: 100, now: progress }}
           style={styles.progressTrack}
         >
           <View style={[styles.progressFill, { width: progressWidth }]} />
         </View>
         <Text style={styles.progressCaption}>
-          Overall construction progress
+          Progresi i përgjithshëm i ndërtimit
         </Text>
       </View>
 
       <Pressable
         accessibilityRole="button"
-        onPress={() => onNavigate("details", project.id)}
+        onPress={() =>
+          onNavigate(
+            project.my_role === "finance" ? "finances" : "reports",
+            project.id,
+          )
+        }
         style={({ pressed }) => [
           styles.primaryButton,
           pressed && styles.pressed,
         ]}
       >
-        <Text style={styles.primaryButtonText}>View Details</Text>
-        <ProjectIcon
-          ios="arrow.right"
-          material="arrow_forward"
-          color="#ffffff"
-          size={18}
-        />
+        <Text style={styles.primaryButtonText}>
+          {project.my_role === "finance"
+            ? "Pasqyra financiare"
+            : "Raporti i ditës dhe historiku"}
+        </Text>
+        <ProjectIcon ios="arrow.right" material="arrow_forward" color="#fff" />
       </Pressable>
       <View style={styles.secondaryActions}>
         <ActionButton
-          label="Financial Overview"
-          iosIcon="chart.pie"
-          materialIcon="account_balance_wallet"
-          onPress={() => onNavigate("finances", project.id)}
-          styles={styles}
-        />
-        <ActionButton
-          label="Daily Reports"
+          label="Hollësitë"
           iosIcon="doc.text"
           materialIcon="description"
-          onPress={() => onNavigate("reports", project.id)}
+          onPress={() => onNavigate("details", project.id)}
           styles={styles}
         />
+        {canViewFinances && project.my_role !== "finance" && (
+          <ActionButton
+            label="Financat"
+            iosIcon="chart.pie"
+            materialIcon="account_balance_wallet"
+            onPress={() => onNavigate("finances", project.id)}
+            styles={styles}
+          />
+        )}
+        {project.my_role === "site_supervisor" && (
+          <ActionButton
+            label="Shpenzimet"
+            iosIcon="eurosign.circle"
+            materialIcon="payments"
+            onPress={() => onNavigate("expenses", project.id)}
+            styles={styles}
+          />
+        )}
       </View>
-
       <Modal
         animationType="fade"
         onRequestClose={() => setMenuVisible(false)}
@@ -237,12 +243,12 @@ export function ConstructionProjectCard({
         visible={menuVisible}
       >
         <Pressable
-          accessibilityLabel="Close project actions"
+          accessibilityLabel="Mbyll menynë"
           onPress={() => setMenuVisible(false)}
           style={styles.modalBackdrop}
         >
           <View style={styles.menuSheet}>
-            <Text style={styles.menuTitle}>Project actions</Text>
+            <Text style={styles.menuTitle}>Veprimet</Text>
             <Pressable
               accessibilityRole="button"
               onPress={shareProject}
@@ -257,7 +263,7 @@ export function ConstructionProjectCard({
                 color={styles.colors.text}
                 size={19}
               />
-              <Text style={styles.menuActionText}>Share project</Text>
+              <Text style={styles.menuActionText}>Ndaj projektin</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"
@@ -273,7 +279,7 @@ export function ConstructionProjectCard({
                 color={styles.colors.muted}
                 size={18}
               />
-              <Text style={styles.menuActionText}>Close</Text>
+              <Text style={styles.menuActionText}>Mbyll</Text>
             </Pressable>
           </View>
         </Pressable>
@@ -291,11 +297,7 @@ function SectionHeading({
   title: string;
   styles: CardStyles;
 }) {
-  return (
-    <Text style={styles.sectionTitle}>
-      {title}
-    </Text>
-  );
+  return <Text style={styles.sectionTitle}>{title}</Text>;
 }
 
 function FinancialMetric({
@@ -384,19 +386,6 @@ function createStyles(isDark: boolean) {
         shadowRadius: 15,
         elevation: 3,
       },
-      demoBadge: {
-        alignSelf: "flex-start",
-        paddingHorizontal: 9,
-        paddingVertical: 5,
-        borderRadius: 6,
-        backgroundColor: colors.accentSurface,
-      },
-      demoBadgeText: {
-        color: colors.accent,
-        fontSize: 10,
-        fontWeight: "700",
-        letterSpacing: 0.7,
-      },
       heading: {
         flexDirection: "row",
         alignItems: "flex-start",
@@ -446,49 +435,6 @@ function createStyles(isDark: boolean) {
         borderRadius: 4,
       },
       statusText: { fontSize: 12, fontWeight: "700" },
-      preview: {
-        height: 116,
-        marginTop: 16,
-        marginBottom: 21,
-        overflow: "hidden",
-        borderRadius: 15,
-        backgroundColor: colors.preview,
-      },
-      previewImage: { width: "100%", height: "100%" },
-      previewPlaceholder: {
-        flex: 1,
-        flexDirection: "row",
-        alignItems: "center",
-        paddingHorizontal: 15,
-      },
-      previewIcon: {
-        width: 58,
-        height: 58,
-        alignItems: "center",
-        justifyContent: "center",
-        borderWidth: 1,
-        borderColor: "rgba(255,255,255,0.18)",
-        borderRadius: 16,
-        backgroundColor: "rgba(255,255,255,0.08)",
-      },
-      previewCopy: { flex: 1, minWidth: 0, marginLeft: 13 },
-      previewEyebrow: {
-        color: "#b9c9d9",
-        fontSize: 9,
-        fontWeight: "700",
-        letterSpacing: 1,
-      },
-      previewTitle: {
-        marginTop: 5,
-        color: "#ffffff",
-        fontSize: 14,
-        fontWeight: "700",
-      },
-      previewCaption: {
-        marginTop: 3,
-        color: "#cad6e2",
-        fontSize: 12,
-      },
       sectionTitle: {
         marginTop: 19,
         marginBottom: 10,
@@ -500,26 +446,6 @@ function createStyles(isDark: boolean) {
         color: colors.muted,
         fontSize: 13,
         lineHeight: 20,
-      },
-      informationGrid: {
-        flexDirection: "row",
-        flexWrap: "wrap",
-        justifyContent: "space-between",
-      },
-      informationItem: {
-        width: "48%",
-        minHeight: 54,
-        flexDirection: "row",
-        alignItems: "flex-start",
-        paddingVertical: 8,
-      },
-      informationCopy: { flex: 1, minWidth: 0, marginLeft: 8 },
-      informationLabel: { color: colors.muted, fontSize: 11 },
-      informationValue: {
-        marginTop: 4,
-        color: colors.text,
-        fontSize: 12,
-        fontWeight: "600",
       },
       financialGrid: {
         flexDirection: "row",
@@ -582,38 +508,10 @@ function createStyles(isDark: boolean) {
       progressFill: {
         height: "100%",
         borderRadius: 8,
-        backgroundColor: colors.accent,
+        backgroundColor: "#355d86",
       },
       progressCaption: {
         marginTop: 7,
-        color: colors.muted,
-        fontSize: 11,
-      },
-      statisticsGrid: {
-        flexDirection: "row",
-        flexWrap: "wrap",
-        justifyContent: "space-between",
-      },
-      statistic: {
-        width: "48%",
-        minHeight: 62,
-        justifyContent: "center",
-        marginBottom: 8,
-        paddingHorizontal: 12,
-        borderWidth: 1,
-        borderColor: colors.border,
-        borderRadius: 13,
-        backgroundColor: colors.elevated,
-      },
-      statisticValue: {
-        color: colors.text,
-        fontSize: 18,
-        fontWeight: "700",
-        fontVariant: ["tabular-nums"],
-      },
-      warningText: { color: colors.warning },
-      statisticLabel: {
-        marginTop: 2,
         color: colors.muted,
         fontSize: 11,
       },
@@ -624,7 +522,7 @@ function createStyles(isDark: boolean) {
         justifyContent: "center",
         marginTop: 14,
         borderRadius: 13,
-        backgroundColor: colors.accent,
+        backgroundColor: "#355d86",
       },
       primaryButtonText: {
         marginRight: 9,
@@ -633,13 +531,14 @@ function createStyles(isDark: boolean) {
         fontWeight: "700",
       },
       secondaryActions: {
+        gap: 8,
         flexDirection: "row",
         justifyContent: "space-between",
         marginTop: 9,
       },
       secondaryButton: {
         minHeight: 48,
-        width: "48%",
+        flex: 1,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",

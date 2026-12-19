@@ -1,8 +1,10 @@
 import { getProjectById } from "@/data/projects";
+import { DailyReportsPanel } from "@/components/DailyReportsPanel";
+import { ProjectExpensesPanel } from "@/components/ProjectExpensesPanel";
+import { ProjectDetailsPanel } from "@/components/ProjectDetailsPanel";
 import type { SupabaseProject } from "@/data/supabaseProject.types";
 import type { ProjectSection } from "@/data/constructionProject.types";
 import {
-  calculateProjectProgress,
   calculateRemainingBudget,
   formatProjectCurrency,
 } from "@/utils/construction-project";
@@ -19,15 +21,21 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 
 const sectionTitles: Record<ProjectSection, string> = {
-  details: "Project Details",
-  finances: "Financial Overview",
-  reports: "Daily Reports",
+  details: "Hollësitë e projektit",
+  finances: "Pasqyra financiare",
+  reports: "Raportet ditore",
+  expenses: "Shpenzimet e projektit",
 };
 
 function isProjectSection(
   section: string | undefined,
 ): section is ProjectSection {
-  return section === "details" || section === "finances" || section === "reports";
+  return (
+    section === "details" ||
+    section === "finances" ||
+    section === "reports" ||
+    section === "expenses"
+  );
 }
 
 export default function ProjectSectionScreen() {
@@ -40,24 +48,26 @@ export default function ProjectSectionScreen() {
   const [project, setProject] = useState<SupabaseProject | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+
   const isDark = useColorScheme() === "dark";
   const styles = useMemo(() => createStyles(isDark), [isDark]);
   const sectionTitle = isProjectSection(section)
     ? sectionTitles[section]
-    : "Project";
+    : "Projekti";
 
   useEffect(() => {
     let active = true;
 
     async function loadProject() {
       if (!projectId) {
-        setError("Project ID is missing.");
+        setError("Mungon ID-ja e projektit.");
         setLoading(false);
         return;
       }
 
       setLoading(true);
       setError(null);
+
       try {
         const result = await getProjectById(projectId);
         if (active) {
@@ -98,16 +108,46 @@ export default function ProjectSectionScreen() {
         ) : error ? (
           <Text style={styles.bodyText}>{error}</Text>
         ) : !project ? (
-          <Text style={styles.bodyText}>This project could not be found.</Text>
+          <Text style={styles.bodyText}>Projekti nuk u gjet.</Text>
         ) : section === "details" ? (
-          <DetailsContent project={project} styles={styles} />
+          <ProjectDetailsPanel
+            canEdit={
+              project.my_role === "owner_admin" ||
+              project.my_role === "project_manager"
+            }
+            onUpdated={setProject}
+            project={project}
+          />
         ) : section === "finances" ? (
-          <FinancesContent project={project} styles={styles} />
+          <>
+            <FinancesContent project={project} styles={styles} />
+            {project.budget !== null && (
+              <ProjectExpensesPanel
+                projectId={project.id}
+                onLedgerChanged={async () =>
+                  setProject(await getProjectById(project.id))
+                }
+              />
+            )}
+          </>
         ) : section === "reports" ? (
-          <ReportsContent project={project} styles={styles} />
+          project.my_role === "finance" ? (
+            <Text style={styles.bodyText}>
+              Roli i financës nuk ka qasje në raportet ditore.
+            </Text>
+          ) : (
+            <DailyReportsPanel
+              key={project.id}
+              requireLocation={project.require_report_location}
+              projectId={project.id}
+              projectName={project.name}
+            />
+          )
+        ) : section === "expenses" ? (
+          <ProjectExpensesPanel projectId={project.id} />
         ) : (
           <Text style={styles.bodyText}>
-            This project section is unavailable.
+            Kjo pjesë e projektit nuk është e disponueshme.
           </Text>
         )}
       </ScrollView>
@@ -117,39 +157,6 @@ export default function ProjectSectionScreen() {
 
 type ScreenStyles = ReturnType<typeof createStyles>;
 
-function DetailsContent({
-  project,
-  styles,
-}: {
-  project: SupabaseProject;
-  styles: ScreenStyles;
-}) {
-  return (
-    <View style={styles.panel}>
-      <Text style={styles.title}>{project.name}</Text>
-      <Text style={styles.subtitle}>
-        {project.location ?? "Location not provided"}
-      </Text>
-      <View style={styles.statusBadge}>
-        <Text style={styles.statusText}>{project.status}</Text>
-      </View>
-      <DetailRow
-        label="Project progress"
-        value={`${calculateProjectProgress(project.progress)}%`}
-        styles={styles}
-      />
-      {project.description && (
-        <Text style={styles.description}>{project.description}</Text>
-      )}
-      {project.is_demo && (
-        <Text style={styles.demoNote}>
-          This is fictional sample data stored in Supabase.
-        </Text>
-      )}
-    </View>
-  );
-}
-
 function FinancesContent({
   project,
   styles,
@@ -157,6 +164,17 @@ function FinancesContent({
   project: SupabaseProject;
   styles: ScreenStyles;
 }) {
+  if (project.budget === null || project.expenses === null) {
+    return (
+      <View style={styles.panel}>
+        <Text style={styles.title}>Pasqyra financiare</Text>
+        <Text style={styles.bodyText}>
+          Roli yt në projekt nuk ka qasje në të dhënat financiare.
+        </Text>
+      </View>
+    );
+  }
+
   const remaining = calculateRemainingBudget(project.budget, project.expenses);
   const spendingPercent =
     project.budget > 0
@@ -166,31 +184,31 @@ function FinancesContent({
 
   return (
     <View style={styles.panel}>
-      <Text style={styles.title}>Project finances</Text>
+      <Text style={styles.title}>Financat e projektit</Text>
       <Text style={styles.subtitle}>{project.name}</Text>
       <DetailRow
-        label="Total budget"
+        label="Buxheti total"
         value={formatProjectCurrency(project.budget)}
         styles={styles}
       />
       <DetailRow
-        label="Total expenses"
+        label="Shpenzimet me ato në pritje"
         value={formatProjectCurrency(project.expenses)}
         styles={styles}
       />
       <DetailRow
-        label="Remaining budget"
+        label="Buxheti i mbetur"
         value={formatProjectCurrency(remaining)}
         styles={styles}
         highlight
       />
       <View style={styles.progressHeader}>
-        <Text style={styles.rowLabel}>Budget spent</Text>
+        <Text style={styles.rowLabel}>Buxheti i shpenzuar</Text>
         <Text style={styles.rowValue}>{spendingPercent}%</Text>
       </View>
       <View
         accessibilityRole="progressbar"
-        accessibilityLabel="Project budget spent"
+        accessibilityLabel="Buxheti i shpenzuar"
         accessibilityValue={{
           min: 0,
           max: 100,
@@ -199,38 +217,8 @@ function FinancesContent({
         style={styles.progressTrack}
       >
         <View
-          style={[
-            styles.progressFill,
-            { width: `${boundedSpendingPercent}%` },
-          ]}
+          style={[styles.progressFill, { width: `${boundedSpendingPercent}%` }]}
         />
-      </View>
-      {project.is_demo && (
-        <Text style={styles.demoNote}>
-          These are fictional sample financial figures.
-        </Text>
-      )}
-    </View>
-  );
-}
-
-function ReportsContent({
-  project,
-  styles,
-}: {
-  project: SupabaseProject;
-  styles: ScreenStyles;
-}) {
-  return (
-    <View style={styles.panel}>
-      <Text style={styles.title}>Daily Reports</Text>
-      <Text style={styles.subtitle}>{project.name}</Text>
-      <View style={styles.emptyState}>
-        <Text style={styles.emptyStateTitle}>No reports yet</Text>
-        <Text style={styles.bodyText}>
-          Daily site reports will appear here when available. Report creation
-          and storage have not been implemented yet.
-        </Text>
       </View>
     </View>
   );
@@ -350,24 +338,6 @@ function createStyles(isDark: boolean) {
         height: "100%",
         borderRadius: 8,
         backgroundColor: colors.accent,
-      },
-      demoNote: {
-        marginTop: 18,
-        color: colors.muted,
-        fontSize: 12,
-        lineHeight: 18,
-      },
-      emptyState: {
-        marginTop: 8,
-        padding: 16,
-        borderRadius: 14,
-        backgroundColor: colors.background,
-      },
-      emptyStateTitle: {
-        marginBottom: 6,
-        color: colors.text,
-        fontSize: 16,
-        fontWeight: "700",
       },
       bodyText: { color: colors.muted, fontSize: 14, lineHeight: 21 },
     }),

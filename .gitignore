@@ -45,3 +45,8 @@ example
 /ios
 /android
 /BuildMaster/
+
+# Local Supabase CLI project state
+/supabase/.temp/
+/supabase/.branches/
+/.buildmaster-backups/
