@@ -1,4 +1,8 @@
-import type { SiteRole, ProjectStatus } from "@/data/supabaseProject.types";
+import type {
+  SiteRole,
+  ProjectStatus,
+  ProjectExpense,
+} from "@/data/supabaseProject.types";
 export const roleLabels: Record<SiteRole, string> = {
   owner_admin: "Administrator",
   project_manager: "Menaxher projekti",
@@ -7,11 +11,26 @@ export const roleLabels: Record<SiteRole, string> = {
   finance: "Financë",
 };
 export const statusLabels: Record<ProjectStatus, string> = {
-  "In Progress": "Në zhvillim",
   Planned: "Planifikuar",
+  "In Progress": "Në zhvillim",
   Delayed: "Me vonesë",
   Completed: "Përfunduar",
 };
+export const projectStatuses = Object.keys(statusLabels) as ProjectStatus[];
+
+export function countProjectsByStatus(
+  projects: readonly { status: ProjectStatus }[],
+) {
+  const counts: Record<ProjectStatus, number> = {
+    Planned: 0,
+    "In Progress": 0,
+    Delayed: 0,
+    Completed: 0,
+  };
+  for (const project of projects) counts[project.status]++;
+  return counts;
+}
+
 const currencyFormatter = new Intl.NumberFormat("en-IE", {
   style: "currency",
   currency: "EUR",
@@ -45,5 +64,38 @@ export function calculateRemainingBudget(
   totalBudget: number,
   expenses: number,
 ) {
-  return totalBudget - expenses;
+  return (Math.round(totalBudget * 100) - Math.round(expenses * 100)) / 100;
+}
+
+export function expenseTotals(
+  expenses: readonly Pick<
+    ProjectExpense,
+    "status" | "amount" | "is_unplanned"
+  >[],
+) {
+  let pending = 0;
+  let approved = 0;
+  let unplanned = 0;
+  for (const expense of expenses) {
+    if (expense.status === "rejected") continue;
+    const cents = Math.round(expense.amount * 100);
+    if (expense.status === "submitted") pending += cents;
+    if (expense.status === "approved") approved += cents;
+    if (expense.is_unplanned) unplanned += cents;
+  }
+  return {
+    pending: pending / 100,
+    approved: approved / 100,
+    unplanned: unplanned / 100,
+  };
+}
+
+// A new entry from another device can push a row onto the next page.
+export function mergeHistory<T extends { id: string }>(
+  current: T[],
+  page: T[],
+) {
+  const byId = new Map(current.map((row) => [row.id, row]));
+  for (const row of page) byId.set(row.id, row);
+  return [...byId.values()];
 }

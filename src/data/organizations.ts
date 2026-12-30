@@ -106,13 +106,14 @@ export async function acceptCompanyInvitation(code: string): Promise<string> {
   const { data, error } = await getSupabase().rpc("accept_company_invitation", {
     p_code: code.trim(),
   });
-  if (error) {
-    console.error(
-      "[organizations] Company invitation could not be accepted.",
-      error,
-    );
+  if (error?.message === "Invitation attempt limit reached") {
     throw new Error(
-      "Kodi ka skaduar, është përdorur ose i përket një llogarie tjetër.",
+      "Ke bërë 5 prova në 15 minuta. Prit pak dhe provo përsëri.",
+    );
+  }
+  if (error || !data) {
+    throw new Error(
+      "Kodi është i pasaktë, ka skaduar, është përdorur ose i përket një llogarie tjetër.",
     );
   }
   return data;
@@ -158,7 +159,7 @@ export async function createCompanyInvitation(input: {
   invitationType: "email" | "code";
 }): Promise<{ invitationCode: string } | { sent: true }> {
   if (input.invitationType === "code") {
-    const { data, error } = await getSupabase().rpc("register_employee", {
+    const { data, error } = await getSupabase().rpc("create_employee_code", {
       p_org: input.organizationId,
       p_project: input.projectId,
       p_name: input.employeeName,
@@ -250,6 +251,17 @@ export async function manageMember(
   if (error)
     throw new Error(
       "Ndryshimi nuk u lejua. Kontrollo të drejtat dhe rifresko listën.",
+    );
+}
+
+export async function transferFounder(org: string, user: string) {
+  const { error } = await getSupabase().rpc("transfer_founder", {
+    p_org: org,
+    p_successor: user,
+  });
+  if (error)
+    throw new Error(
+      "Pronësia nuk u transferua. Kontrollo administratorin dhe migrimin e ri.",
     );
 }
 

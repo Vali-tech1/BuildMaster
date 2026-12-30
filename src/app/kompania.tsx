@@ -1,9 +1,18 @@
 import { useCallback, useRef, useState } from "react";
 import {
+  type KeyboardAwareScrollViewRef,
+  useKeyboardState,
+} from "react-native-keyboard-controller";
+import * as Clipboard from "expo-clipboard";
+import {
+  invitationInputValue,
+  parseInvitationCode,
+} from "@/utils/invitation-code";
+import {
   ActivityIndicator,
+  Keyboard,
   Platform,
   Pressable,
-  ScrollView,
   Share,
   StyleSheet,
   Text,
@@ -14,10 +23,12 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Stack, useFocusEffect, useRouter } from "expo-router";
 import { ButoniDil } from "@/components/ButoniDil";
+import { FormScrollView } from "@/components/FormScrollView";
 import { useSesioni } from "@/auth/sesioni";
-import { getProjects } from "@/data/projects";
+import { getTeamProjects, type TeamProject } from "@/data/projects";
 import {
   renameCompany,
+  transferFounder,
   acceptCompanyInvitation,
   assignProjectMember,
   createCompanyInvitation,
@@ -29,7 +40,6 @@ import {
   setDefaultOrganization,
 } from "@/data/organizations";
 import type { OrganizationMembership, ProjectRole } from "@/data/organizations";
-import type { SupabaseProject } from "@/data/supabaseProject.types";
 import { roleLabels } from "@/utils/construction-project";
 
 const roles: ProjectRole[] = [
@@ -47,12 +57,13 @@ export default function CompanyScreen() {
   const { session } = useSesioni();
   const dark = useColorScheme() === "dark";
   const [companies, setCompanies] = useState<OrganizationMembership[]>([]);
-  const [projects, setProjects] = useState<SupabaseProject[]>([]);
+  const [projects, setProjects] = useState<TeamProject[]>([]);
   const [projectId, setProjectId] = useState("");
   const [roster, setRoster] = useState<Roster | null>(null);
   const [tab, setTab] = useState<Tab>("members");
   const [name, setName] = useState("");
   const [code, setCode] = useState("");
+  const [pasteError, setPasteError] = useState("");
   const [employee, setEmployee] = useState("");
   const [newName, setNewName] = useState("");
   const [email, setEmail] = useState("");
@@ -60,13 +71,20 @@ export default function CompanyScreen() {
   const [scope, setScope] = useState<"company" | "project">("company");
   const [role, setRole] = useState<ProjectRole>("worker");
   const [invite, setInvite] = useState("");
+  const [copied, setCopied] = useState(false);
   const [filter, setFilter] = useState("");
   const [decision, setDecision] = useState<Decision | null>(null);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const lock = useRef(false);
+  const formRef = useRef<KeyboardAwareScrollViewRef>(null);
+  const [codeFocused, setCodeFocused] = useState(false);
+  const keyboardVisible = useKeyboardState((state) => state.isVisible);
+
   const org = companies.find((c) => c.is_default) ?? companies[0];
+  const showInvitation = !org || tab === "company";
+  const editingCode = showInvitation && codeFocused && keyboardVisible;
   const admin = org?.organization_role === "owner_admin";
   const project = projects.find((p) => p.id === projectId);
   const title = [styles.sectionTitle, dark && styles.textDark];
@@ -82,7 +100,10 @@ export default function CompanyScreen() {
     const current = list.find((c) => c.is_default) ?? list[0];
     setCompanies(list);
     if (!current) return;
-    const sites = await getProjects(current.organization_id);
+    const sites = await getTeamProjects(
+      current.organization_id,
+      current.organization_role === "owner_admin",
+    );
     const selected = sites.find((p) => p.id === preferredProject) ?? sites[0];
     setProjects(sites);
     setProjectId(selected?.id ?? "");
@@ -115,11 +136,15 @@ export default function CompanyScreen() {
     }, [run, reload]),
   );
   function switchTab(next: Tab) {
+    if (next === "company") {
+      formRef.current?.scrollTo({ y: 0, animated: false });
+    }
     setTab(next);
     setError("");
     setMessage("");
     setDecision(null);
     setInvite("");
+    setPasteError("");
     setScope(project ? "project" : "company");
     setRole("worker");
     setEmployee("");
@@ -137,11 +162,48 @@ export default function CompanyScreen() {
     switchTab("members");
     await reload();
   }
+  function editCode(text: string) {
+    setPasteError("");
+    setError("");
+    setCode(invitationInputValue(text));
+  }
+  async function readCode() {
+    try {
+      const text = await Clipboard.getStringAsync();
+      if (text.trim()) {
+        editCode(text.trim());
+        return;
+      }
+      setPasteError(
+        Clipboard.isPasteButtonAvailable
+          ? "Kopjo kodin në këtë telefon. Nëse iPhone kërkon leje, zgjidh “Allow Paste”. Mund të përdorësh edhe “Paste” më poshtë."
+          : "Kopjo kodin në këtë telefon dhe prek përsëri “Ngjit kodin”.",
+      );
+    } catch {
+      setPasteError("Mbaje shtypur fushën dhe zgjidh “Ngjit” ose “Paste”.");
+    }
+  }
+  async function copyCode() {
+    try {
+      if (await Clipboard.setStringAsync(invite)) {
+        setCopied(true);
+        return;
+      }
+    } catch {
+      // Browsers can block clipboard access on a local HTTP connection.
+    }
+    setError("Mbaje shtypur kodin dhe zgjidh Kopjo.");
+  }
   async function join(create: boolean) {
-    if (!create && !code.trim()) throw new Error("Shkruaj kodin e ftesës.");
+    Keyboard.dismiss();
+    const parsed = parseInvitationCode(code);
+    if (!create && !parsed)
+      throw new Error(
+        "Kontrollo kodin e ftesës. Kodet e reja kanë 5 shkronja dhe numra gjithsej.",
+      );
     const id = create
       ? await createOrganization(name)
-      : await acceptCompanyInvitation(code);
+      : await acceptCompanyInvitation(parsed!);
     setName("");
     setCode("");
     setMessage(create ? "Kompania u krijua." : "Ftesa u pranua.");
@@ -155,6 +217,7 @@ export default function CompanyScreen() {
   async function inviteWorker() {
     if (!org || !roster) return;
     setInvite("");
+    setCopied(false);
     const address = email.trim().toLowerCase();
     if (!employee.trim())
       throw new Error("Shkruaj emrin dhe mbiemrin e punonjësit.");
@@ -184,7 +247,9 @@ export default function CompanyScreen() {
     if ("invitationCode" in result) {
       setInvite(result.invitationCode);
       setMessage(
-        "Kodi vlen 7 ditë për një përdorim. Dërgoja privatisht punonjësit.",
+        address
+          ? "Kodi vlen 7 ditë vetëm për emailin e punonjësit. Përdoret një herë."
+          : "Kodi pa email vlen 15 minuta. Dërgoja privatisht punonjësit.",
       );
     } else setMessage("Ftesa u dërgua me email.");
     await reload(projectId);
@@ -229,6 +294,7 @@ export default function CompanyScreen() {
       <View
         style={[
           styles.header,
+          editingCode && styles.hidden,
           {
             width: "100%",
             maxWidth: 800,
@@ -254,7 +320,7 @@ export default function CompanyScreen() {
         <ButoniDil />
       </View>
       {busy && <ActivityIndicator color="#5488bc" />}
-      {!!error && (
+      {!!error && !editingCode && (
         <Text
           accessibilityRole="alert"
           style={[
@@ -266,7 +332,7 @@ export default function CompanyScreen() {
           {error}
         </Text>
       )}
-      {!!message && (
+      {!!message && !editingCode && (
         <Text
           accessibilityLiveRegion="polite"
           style={[
@@ -295,11 +361,85 @@ export default function CompanyScreen() {
           </View>
         </View>
       )}
-      <ScrollView
+      <FormScrollView
+        ref={formRef}
         pointerEvents={busy || decision ? "none" : "auto"}
-        contentContainerStyle={styles.container}
-        keyboardShouldPersistTaps="handled"
+        contentContainerStyle={[
+          styles.container,
+          editingCode && styles.compact,
+        ]}
+        bottomOffset={96}
       >
+        {!editingCode && (
+          <Choice
+            label="Llogaria dhe njoftimet"
+            selected={false}
+            onPress={() => router.push("./llogaria")}
+          />
+        )}
+        {/* Keep the code above variable-height company lists, even before
+            the phone reports the keyboard size. */}
+        {showInvitation && (
+          <View style={[card, editingCode && styles.compact]}>
+            <Text style={title}>Bashkohu me kod</Text>
+            <View style={styles.codeRow}>
+              <TextInput
+                accessibilityLabel="Kodi i ftesës"
+                placeholder="Shkruaj kodin"
+                returnKeyType="done"
+                placeholderTextColor="#8495a9"
+                autoCapitalize="characters"
+                autoCorrect={false}
+                contextMenuHidden={false}
+                selectTextOnFocus
+                value={code}
+                onFocus={() => {
+                  setCodeFocused(true);
+                  formRef.current?.scrollTo({ y: 0, animated: false });
+                }}
+                onBlur={() => setCodeFocused(false)}
+                onChangeText={editCode}
+                style={[input, styles.codeInput]}
+              />
+              <ActionButton
+                label="Ngjit kodin"
+                disabled={busy}
+                onPress={() => void readCode()}
+              />
+            </View>
+            <ActionButton
+              label="Prano ftesën"
+              disabled={busy || !code.trim() || !!pasteError}
+              onPress={() => void run(() => join(false))}
+            />
+            {!!pasteError && (
+              <Text
+                accessibilityRole="alert"
+                style={[styles.error, dark && styles.errorDark]}
+              >
+                {pasteError}
+              </Text>
+            )}
+            {!!pasteError && Clipboard.isPasteButtonAvailable && (
+              <Clipboard.ClipboardPasteButton
+                accessibilityLabel="Ngjit nga iPhone"
+                acceptedContentTypes={["plain-text"]}
+                displayMode="labelOnly"
+                backgroundColor="#355d86"
+                cornerStyle="medium"
+                style={styles.nativePaste}
+                onPress={(data) => {
+                  if (data.type === "text" && data.text.trim())
+                    editCode(data.text.trim());
+                }}
+              />
+            )}
+            <Text style={hint}>
+              Përdor kodin që të dha drejtuesi. Nëse ftesa ka email, hyr me atë
+              llogari.
+            </Text>
+          </View>
+        )}
         <View style={card}>
           <Text style={title}>
             {org?.organization_name ?? "Mirë se erdhe në BuildMaster"}
@@ -361,7 +501,7 @@ export default function CompanyScreen() {
             />
           </View>
         </View>
-        {(!org || tab === "company") && (
+        {showInvitation && (
           <>
             {roster?.founder && org && (
               <View style={card}>
@@ -408,28 +548,6 @@ export default function CompanyScreen() {
                 label="Krijo kompani"
                 disabled={busy || !name.trim()}
                 onPress={() => void run(() => join(true))}
-              />
-            </View>
-            <View style={card}>
-              <Text style={title}>Bashkohu me kod</Text>
-              <Text style={hint}>
-                Përdor kodin që të dha drejtuesi. Nëse ftesa ka email, hyr me
-                atë llogari.
-              </Text>
-              <TextInput
-                accessibilityLabel="Kodi i ftesës"
-                placeholder="Ngjit kodin e ftesës"
-                placeholderTextColor="#8495a9"
-                autoCapitalize="none"
-                autoCorrect={false}
-                value={code}
-                onChangeText={setCode}
-                style={input}
-              />
-              <ActionButton
-                label="Prano ftesën"
-                disabled={busy || !code.trim()}
-                onPress={() => void run(() => join(false))}
               />
             </View>
           </>
@@ -511,7 +629,7 @@ export default function CompanyScreen() {
               </View>
               <Text style={hint}>
                 {method === "code"
-                  ? "Për siguri lidhe kodin me email. Pa email mund ta pranojë kushdo që e ka kodin."
+                  ? "Kodi ka 5 karaktere. Me email vlen 7 ditë. Pa email vlen 15 minuta dhe mund ta përdorë kushdo që e ka."
                   : "Për përdorues të rinj. Për një llogari ekzistuese përdor kodin."}
               </Text>
               <TextInput
@@ -543,6 +661,11 @@ export default function CompanyScreen() {
                   <Text selectable style={styles.codeText}>
                     {invite}
                   </Text>
+                  <ActionButton
+                    label={copied ? "Kodi u kopjua" : "Kopjo kodin"}
+                    disabled={busy}
+                    onPress={() => void copyCode()}
+                  />
                   {Platform.OS !== "web" && (
                     <ActionButton
                       label="Ndaj kodin"
@@ -672,6 +795,23 @@ export default function CompanyScreen() {
                   )}
                   {!self && (!manager || roster.founder) && (
                     <View style={styles.chips}>
+                      {manager && roster.founder && (
+                        <Choice
+                          selected={false}
+                          label="Transfero pronësinë"
+                          onPress={() =>
+                            confirm(
+                              "T’ia kalosh pronësinë e kompanisë " +
+                                org.organization_name +
+                                " te " +
+                                m.display_name +
+                                "? Mbetesh administrator. Vetëm pronari i ri mund ta rikthejë pronësinë.",
+                              () =>
+                                transferFounder(org.organization_id, m.user_id),
+                            )
+                          }
+                        />
+                      )}
                       {roster.founder && (
                         <Choice
                           label={manager ? "Bëje anëtar" : "Bëje administrator"}
@@ -709,7 +849,7 @@ export default function CompanyScreen() {
             })}
           </View>
         )}
-      </ScrollView>
+      </FormScrollView>
     </SafeAreaView>
   );
 }
@@ -771,6 +911,8 @@ function ActionButton({
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: "#f5f7fa" },
   safeAreaDark: { backgroundColor: "#0e151d" },
+  hidden: { display: "none" },
+  compact: { paddingTop: 4 },
   container: {
     width: "100%",
     maxWidth: 800,
@@ -851,10 +993,20 @@ const styles = StyleSheet.create({
   secondaryButtonText: { color: "#ffffff", fontSize: 13, fontWeight: "700" },
   codeBox: {
     padding: 12,
+    gap: 8,
     borderRadius: 10,
     backgroundColor: "#eaf1f8",
   },
-  codeText: { color: "#1e293b", fontWeight: "700", textAlign: "center" },
+  codeRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  codeInput: { flex: 1, minWidth: 0 },
+  nativePaste: { width: 100, height: 44 },
+  codeText: {
+    color: "#1e293b",
+    fontWeight: "700",
+    textAlign: "center",
+    fontSize: 26,
+    letterSpacing: 4,
+  },
   member: {
     paddingTop: 12,
     borderTopWidth: StyleSheet.hairlineWidth,

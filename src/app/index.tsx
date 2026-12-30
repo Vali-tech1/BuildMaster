@@ -1,6 +1,14 @@
 import { ConstructionProjectCard } from "@/components/ConstructionProjectCard";
+import { FormScrollView } from "@/components/FormScrollView";
 import { ButoniDil } from "@/components/ButoniDil";
-import { statusLabels } from "@/utils/construction-project";
+import { Portfolio } from "@/components/Portfolio";
+import { rememberSites, supportsDrafts } from "@/data/offline";
+import { useSesioni } from "@/auth/sesioni";
+import {
+  countProjectsByStatus,
+  projectStatuses,
+  statusLabels,
+} from "@/utils/construction-project";
 import { createProject, getProjects } from "@/data/projects";
 import { getMyOrganizations } from "@/data/organizations";
 import type { ProjectSection } from "@/data/constructionProject.types";
@@ -9,21 +17,19 @@ import type {
   SupabaseProject,
 } from "@/data/supabaseProject.types";
 import { Stack, useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   FlatList,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   RefreshControl,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
   TextInput,
   useColorScheme,
+  useWindowDimensions,
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -48,17 +54,23 @@ const initialForm: ProjectForm = {
   budget: "0",
 };
 
-const projectStatuses: ProjectStatus[] = [
-  "Planned",
-  "In Progress",
-  "Delayed",
-  "Completed",
-];
-
 export default function Index() {
   const router = useRouter();
   const isDark = useColorScheme() === "dark";
-  const [projects, setProjects] = useState<SupabaseProject[]>([]);
+  const { width, fontScale } = useWindowDimensions();
+  const compactOverview = (Math.min(width, 800) - 56) / fontScale < 300;
+  const user = useSesioni().session?.user.id;
+  const [allProjects, setProjects] = useState<SupabaseProject[]>([]);
+  const [archive, setArchive] = useState(false);
+  const [cacheError, setCacheError] = useState(false);
+  const projects = useMemo(
+    () => allProjects.filter((p) => Boolean(p.archived_at) === archive),
+    [allProjects, archive],
+  );
+  const statusCounts = useMemo(
+    () => countProjectsByStatus(projects),
+    [projects],
+  );
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +85,13 @@ export default function Index() {
 
   const [company, setCompany] = useState("");
   const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const filteredProjects = useMemo(() => {
+    if (!query || projects.length < 2) return projects;
+    return projects.filter((p) =>
+      (p.name + " " + (p.location ?? "")).toLowerCase().includes(query),
+    );
+  }, [projects, query]);
   const request = useRef(0);
   const loadProjects = useCallback(async () => {
     const id = ++request.current;
@@ -83,7 +102,10 @@ export default function Index() {
       if (id !== request.current) return;
       const active = companies.find((o) => o.is_default) ?? companies[0];
       if (!active) {
+        if (user && supportsDrafts)
+          void rememberSites(user, []).catch(() => setCacheError(true));
         setProjects([]);
+        setActiveOrganizationId(null);
         setCompany("");
         setCanManageProjects(false);
         router.replace("/kompania");
@@ -92,12 +114,19 @@ export default function Index() {
       const list = await getProjects(active.organization_id);
       if (id !== request.current) return;
       setCompany(active.organization_name);
+      if (list.length < 2) setSearch("");
       setActiveOrganizationId(active.organization_id);
       setCanManageProjects(active.organization_role === "owner_admin");
       setProjects(list);
+      if (user && supportsDrafts)
+        void rememberSites(user, list).then(
+          () => setCacheError(false),
+          () => setCacheError(true),
+        );
     } catch (cause) {
       if (id === request.current) {
         setProjects([]);
+        setActiveOrganizationId(null);
         setCompany("");
         setCanManageProjects(false);
         setError(
@@ -110,7 +139,7 @@ export default function Index() {
         setRefreshing(false);
       }
     }
-  }, [router]);
+  }, [router, user]);
   useFocusEffect(
     useCallback(() => {
       setSearch("");
@@ -226,11 +255,13 @@ export default function Index() {
 
     return (
       <Text style={[styles.stateText, isDark && styles.mutedDark]}>
-        {search
+        {search && projects.length > 1
           ? "Nuk u gjet projekt me këtë emër ose adresë."
-          : canManageProjects
-            ? "Krijo projektin e parë dhe më pas cakto punonjësit te Ekipi."
-            : "Nuk të është caktuar ende një projekt. Kontakto administratorin."}
+          : archive
+            ? "Nuk ka projekte të arkivuara."
+            : canManageProjects
+              ? "Krijo projektin e parë dhe më pas cakto punonjësit te Ekipi."
+              : "Nuk të është caktuar ende një projekt. Kontakto administratorin."}
       </Text>
     );
   }
@@ -245,15 +276,14 @@ export default function Index() {
     >
       <Stack.Screen options={{ headerShown: false }} />
       <FlatList
+        renderScrollComponent={(props) => (
+          <FormScrollView {...props} bottomOffset={32} />
+        )}
         contentContainerStyle={[
           styles.container,
           { backgroundColor: isDark ? "#0e151d" : "#f5f7fa" },
         ]}
-        data={projects.filter((p) =>
-          (p.name + " " + (p.location ?? ""))
-            .toLowerCase()
-            .includes(search.trim().toLowerCase()),
-        )}
+        data={filteredProjects}
         keyExtractor={(item) => item.id}
         refreshControl={
           <RefreshControl
@@ -284,37 +314,82 @@ export default function Index() {
                 <ButoniDil />
               </View>
             </View>
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 8,
+                marginTop: 12,
+              }}
+            >
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => router.push("./llogaria")}
+                style={styles.companyButton}
+              >
+                <Text style={styles.companyButtonText}>Llogaria</Text>
+              </Pressable>
+              {supportsDrafts && (
+                <Pressable
+                  accessibilityRole="button"
+                  onPress={() => router.push("./draftet")}
+                  style={styles.companyButton}
+                >
+                  <Text style={styles.companyButtonText}>Pa internet</Text>
+                </Pressable>
+              )}
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => {
+                  setSearch("");
+                  setArchive(!archive);
+                }}
+                style={styles.companyButton}
+              >
+                <Text style={styles.companyButtonText}>
+                  {archive ? "Kthehu te projektet" : "Arkivi"}
+                </Text>
+              </Pressable>
+            </View>
+            {cacheError && (
+              <Text style={[styles.errorText, isDark && styles.errorTextDark]}>
+                Lista për punë pa internet nuk u ruajt. Rifresko për ta
+                riprovuar.
+              </Text>
+            )}
             {!!projects.length && (
               <View style={styles.overview}>
-                {[
-                  ["Në zhvillim", "In Progress"],
-                  ["Me vonesë", "Delayed"],
-                  ["Përfunduar", "Completed"],
-                ].map(([caption, status]) => (
-                  <View key={status} style={{ flex: 1 }}>
+                {projectStatuses.map((status) => (
+                  <View
+                    key={status}
+                    accessible
+                    accessibilityLabel={`${statusLabels[status]}, ${statusCounts[status]}`}
+                    style={[
+                      styles.overviewItem,
+                      compactOverview && styles.overviewItemWide,
+                    ]}
+                  >
                     <Text
-                      style={{
-                        color: status === "Delayed" ? "#ffc681" : "#ffffff",
-                        fontSize: 22,
-                        fontWeight: "700",
-                      }}
+                      style={[
+                        styles.overviewCount,
+                        status === "Delayed" && styles.delayedCount,
+                      ]}
                     >
-                      {projects.filter((p) => p.status === status).length}
+                      {statusCounts[status]}
                     </Text>
-                    <Text
-                      style={{ color: "#d8e5f2", fontSize: 12, marginTop: 4 }}
-                    >
-                      {caption}
+                    <Text style={styles.overviewCaption}>
+                      {statusLabels[status]}
                     </Text>
                   </View>
                 ))}
               </View>
             )}
+            <Portfolio projects={projects} />
             <View style={styles.sectionHeader}>
               <Text style={[styles.sectionTitle, isDark && styles.textDark]}>
-                Projektet · {projects.length}
+                {archive ? "Arkivi" : "Projektet"} · {projects.length}
               </Text>
-              {canManageProjects && (
+              {canManageProjects && !archive && (
                 <Pressable
                   accessibilityRole="button"
                   onPress={() => {
@@ -383,15 +458,9 @@ export default function Index() {
         transparent
         visible={formVisible}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          style={styles.modalBackdrop}
-        >
+        <View style={styles.modalBackdrop}>
           <View style={[styles.formSheet, isDark && styles.formSheetDark]}>
-            <ScrollView
-              contentContainerStyle={styles.formContent}
-              keyboardShouldPersistTaps="handled"
-            >
+            <FormScrollView contentContainerStyle={styles.formContent}>
               <Text style={[styles.formTitle, isDark && styles.textDark]}>
                 Shto projekt të ri
               </Text>
@@ -527,9 +596,9 @@ export default function Index() {
                   )}
                 </Pressable>
               </View>
-            </ScrollView>
+            </FormScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </SafeAreaView>
   );
@@ -590,10 +659,22 @@ const styles = StyleSheet.create({
   overview: {
     backgroundColor: "#142a41",
     borderRadius: 16,
-    padding: 18,
+    paddingVertical: 16,
+    paddingHorizontal: 12,
     flexDirection: "row",
-    gap: 8,
+    flexWrap: "wrap",
+    rowGap: 14,
     marginVertical: 14,
+  },
+  overviewItem: { width: "25%", alignItems: "center" },
+  overviewItemWide: { width: "50%" },
+  overviewCount: { color: "#ffffff", fontSize: 22, fontWeight: "700" },
+  delayedCount: { color: "#ffc681" },
+  overviewCaption: {
+    color: "#d8e5f2",
+    fontSize: 12,
+    marginTop: 4,
+    textAlign: "center",
   },
   topBar: {
     flexDirection: "row",

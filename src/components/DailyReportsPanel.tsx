@@ -1,17 +1,26 @@
 import { createDailyReport, getDailyReports } from "@/data/daily-reports";
 import type { ReportPin, DailyReportWithPhotos } from "@/data/daily-reports";
-import { formatProjectDate } from "@/utils/construction-project";
+import { PrivatePhoto } from "@/components/PrivatePhoto";
+import { FormScrollView } from "@/components/FormScrollView";
+import { formatProjectDate, mergeHistory } from "@/utils/construction-project";
 import { pickSitePhotos, type SitePhoto } from "@/utils/site-photos";
 import * as Location from "expo-location";
+import { randomUUID } from "expo-crypto";
+import { useSesioni } from "@/auth/sesioni";
+import {
+  readDraft,
+  saveDraft,
+  deleteDraft,
+  supportsDrafts,
+} from "@/data/offline";
+import { ReportExport } from "@/components/ReportExport";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Image,
   Linking,
-  KeyboardAvoidingView,
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -60,15 +69,28 @@ export function DailyReportsPanel({
   projectId,
   projectName,
   requireLocation,
+  offlineOnly = false,
+  archived = false,
+  demo = false,
 }: {
+  offlineOnly?: boolean;
+  archived?: boolean;
+  demo?: boolean;
   requireLocation: boolean;
   projectId: string;
   projectName: string;
 }) {
   const isDark = useColorScheme() === "dark";
+  const { session } = useSesioni();
+  const user = session?.user.id;
+  const [draftId, setDraftId] = useState<string>();
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [opening, setOpening] = useState(false);
   const styles = useMemo(() => createStyles(isDark), [isDark]);
   const [reports, setReports] = useState<DailyReportWithPhotos[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [offset, setOffset] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -91,12 +113,14 @@ export function DailyReportsPanel({
   );
 
   useEffect(() => {
+    if (offlineOnly) return;
     let active = true;
 
     fetchFirstPage()
       .then((page) => {
         if (active) {
           setReports(page.reports);
+          setOffset(page.reports.length);
           setHasMore(page.hasMore);
         }
       })
@@ -114,7 +138,7 @@ export function DailyReportsPanel({
     return () => {
       active = false;
     };
-  }, [fetchFirstPage]);
+  }, [fetchFirstPage, offlineOnly]);
 
   const loadReports = useCallback(async () => {
     setLoading(true);
@@ -123,6 +147,7 @@ export function DailyReportsPanel({
     try {
       const page = await fetchFirstPage();
       setReports(page.reports);
+      setOffset(page.reports.length);
       setHasMore(page.hasMore);
     } catch (cause) {
       setLoadError(getErrorMessage(cause));
@@ -132,6 +157,8 @@ export function DailyReportsPanel({
   }, [fetchFirstPage]);
 
   function resetForm() {
+    setDraftId(undefined);
+    setConfirmDiscard(false);
     setReportDate(getTodayDate());
     setWorkDescription("");
     setProgressInput("");
@@ -140,6 +167,76 @@ export function DailyReportsPanel({
     setPin(null);
     setFormError(null);
     setPhotoError(null);
+  }
+
+  async function openReport() {
+    setOpening(true);
+    setNotice("");
+    try {
+      resetForm();
+      const draft =
+        user && supportsDrafts ? await readDraft(user, projectId) : null;
+      if (draft) {
+        setDraftId(draft.id);
+        setReportDate(draft.reportDate);
+        setWorkDescription(draft.workDescription);
+        setIssues(draft.issues);
+        setProgressInput(draft.progressInput);
+        setPhotos(
+          draft.images.map((base64) => ({
+            base64,
+            uri: "data:image/jpeg;base64," + base64,
+          })),
+        );
+      }
+      setFormVisible(true);
+    } catch {
+      setNotice(
+        "Drafti nuk u hap. Kontrollo hapësirën në telefon ose pastro draftet te Llogaria.",
+      );
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  async function keepDraft() {
+    if (!user || saving) return;
+    setSaving(true);
+    try {
+      await saveDraft(user, projectId, {
+        id: draftId ?? randomUUID(),
+        reportDate,
+        workDescription,
+        issues,
+        progressInput,
+        images: photos.map((p) => p.base64),
+      });
+      setFormVisible(false);
+      resetForm();
+      setNotice(
+        "Drafti u ruajt në këtë telefon. Hape te Raportet ditore kur të kesh internet për ta dërguar.",
+      );
+    } catch {
+      setFormError("Drafti nuk u ruajt. Kontrollo hapësirën në telefon.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function discardDraft() {
+    if (!user || !draftId) return;
+    if (!confirmDiscard) {
+      setConfirmDiscard(true);
+      return;
+    }
+    try {
+      deleteDraft(user, projectId);
+      resetForm();
+      setFormVisible(false);
+      setNotice("Drafti i këtij projekti u fshi nga telefoni.");
+    } catch {
+      setFormError("Drafti nuk u fshi. Provo përsëri.");
+    }
   }
 
   async function choosePhotos(camera = false) {
@@ -188,12 +285,14 @@ export function DailyReportsPanel({
     }
   }
   async function loadMoreReports() {
+    if (loading || loadingMore || !hasMore) return;
     setLoadingMore(true);
     setLoadError(null);
 
     try {
-      const page = await getDailyReports(projectId, reports.length, PAGE_SIZE);
-      setReports((current) => [...current, ...page.reports]);
+      const page = await getDailyReports(projectId, offset, PAGE_SIZE);
+      setReports((current) => mergeHistory(current, page.reports));
+      setOffset(offset + page.reports.length);
       setHasMore(page.hasMore);
     } catch (cause) {
       setLoadError(getErrorMessage(cause));
@@ -252,7 +351,8 @@ export function DailyReportsPanel({
     setFormError(null);
 
     try {
-      await createDailyReport({
+      const outcome = await createDailyReport({
+        draftId,
         projectId,
         reportDate,
         workDescription: normalizedWorkDescription,
@@ -261,6 +361,23 @@ export function DailyReportsPanel({
         issues: normalizedIssues || null,
         photos: photos.map((photo) => ({ base64: photo.base64 ?? "" })),
       });
+      if (outcome === "already-saved") {
+        setNotice(
+          "Ky draft është dërguar më parë. Kontrollo historikun. Kopja lokale ruhet derisa ta fshish.",
+        );
+        setFormVisible(false);
+        resetForm();
+        void loadReports();
+        return;
+      }
+      setNotice("Raporti u dërgua.");
+      if (user && draftId) {
+        try {
+          deleteDraft(user, projectId);
+        } catch {
+          setNotice("Raporti u dërgua. Fshi kopjen lokale te Llogaria.");
+        }
+      }
       setFormVisible(false);
       resetForm();
       void loadReports();
@@ -279,35 +396,57 @@ export function DailyReportsPanel({
           <Text style={styles.subtitle}>{projectName}</Text>
         </View>
         <View style={styles.headerActions}>
-          <Pressable
-            accessibilityLabel="Rifresko raportet ditore"
-            accessibilityRole="button"
-            disabled={loading || loadingMore}
-            onPress={() => void loadReports()}
-            style={({ pressed }) => [
-              styles.refreshButton,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={styles.refreshButtonText}>Rifresko</Text>
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => {
-              resetForm();
-              setFormVisible(true);
-            }}
-            style={({ pressed }) => [
-              styles.addButton,
-              pressed && styles.pressed,
-            ]}
-          >
-            <Text style={styles.addButtonText}>+ Raport i ri</Text>
-          </Pressable>
+          {!offlineOnly && (
+            <Pressable
+              accessibilityLabel="Rifresko raportet ditore"
+              accessibilityRole="button"
+              disabled={loading || loadingMore}
+              onPress={() => void loadReports()}
+              style={({ pressed }) => [
+                styles.refreshButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.refreshButtonText}>Rifresko</Text>
+            </Pressable>
+          )}
+          {!archived && (
+            <Pressable
+              accessibilityRole="button"
+              disabled={opening || (!offlineOnly && (loading || loadingMore))}
+              onPress={() => void openReport()}
+              style={({ pressed }) => [
+                styles.addButton,
+                pressed && styles.pressed,
+              ]}
+            >
+              <Text style={styles.addButtonText}>
+                {opening
+                  ? "Po hapet…"
+                  : offlineOnly
+                    ? "Hap draftin"
+                    : "+ Raport i ri"}
+              </Text>
+            </Pressable>
+          )}
         </View>
       </View>
+      {!!notice && (
+        <Text accessibilityLiveRegion="polite" style={styles.mutedText}>
+          {notice}
+        </Text>
+      )}
+      {!offlineOnly && (
+        <ReportExport projectId={projectId} name={projectName} demo={demo} />
+      )}
+      {supportsDrafts && !archived && (
+        <Text style={styles.mutedText}>
+          Nëse ke ruajtur një draft për këtë projekt, formulari e hap
+          automatikisht.
+        </Text>
+      )}
 
-      {loading && reports.length === 0 ? (
+      {offlineOnly ? null : loading && reports.length === 0 ? (
         <View style={styles.state}>
           <ActivityIndicator color={styles.colors.accent} />
           <Text style={styles.mutedText}>Raportet po ngarkohen...</Text>
@@ -374,19 +513,17 @@ export function DailyReportsPanel({
         transparent
         visible={formVisible}
       >
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : undefined}
-          style={styles.modalBackdrop}
-        >
+        <View style={styles.modalBackdrop}>
           <View style={styles.formSheet}>
-            <ScrollView
-              contentContainerStyle={styles.formContent}
-              keyboardShouldPersistTaps="handled"
-            >
-              <Text style={styles.formTitle}>Raport i ri ditor</Text>
+            <FormScrollView contentContainerStyle={styles.formContent}>
+              <Text style={styles.formTitle}>
+                {draftId ? "Drafti i raportit" : "Raport i ri ditor"}
+              </Text>
               <Text style={styles.formNotice}>
-                Regjistro shpenzimet veçmas te regjistri financiar. Progresi
-                përditëson përmbledhjen kur ky është raporti më i fundit.
+                {projectName} ·{" "}
+                {offlineOnly
+                  ? "Vetëm në këtë telefon. GPS-i merret kur dërgon raportin."
+                  : "Regjistro shpenzimet veçmas te regjistri financiar."}
               </Text>
 
               <FormField
@@ -425,7 +562,7 @@ export function DailyReportsPanel({
                 placeholder="Opsionale"
               />
 
-              {requireLocation && (
+              {requireLocation && !offlineOnly && (
                 <View style={styles.field}>
                   <Text style={styles.fieldLabel}>
                     Vendndodhja e raportimit *
@@ -494,6 +631,7 @@ export function DailyReportsPanel({
               {photos.length > 0 && (
                 <ScrollView
                   horizontal
+                  keyboardShouldPersistTaps="handled"
                   contentContainerStyle={styles.photoList}
                   showsHorizontalScrollIndicator={false}
                 >
@@ -533,6 +671,38 @@ export function DailyReportsPanel({
                 </Text>
               )}
 
+              {supportsDrafts && (
+                <>
+                  <Text style={styles.photoHint}>
+                    Një draft për projekt, me foto dhe pa GPS. Ruajtja
+                    zëvendëson kopjen e mëparshme.
+                  </Text>
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={saving || choosingPhotos || locating}
+                    onPress={() => void keepDraft()}
+                    style={styles.photoButton}
+                  >
+                    <Text style={styles.photoButtonText}>
+                      Ruaj draftin në telefon
+                    </Text>
+                  </Pressable>
+                  {draftId && (
+                    <Pressable
+                      accessibilityRole="button"
+                      disabled={saving || choosingPhotos || locating}
+                      style={{ paddingVertical: 14 }}
+                      onPress={discardDraft}
+                    >
+                      <Text style={styles.errorText}>
+                        {confirmDiscard
+                          ? "Konfirmo fshirjen e draftit dhe fotove lokale"
+                          : "Fshi draftin e këtij projekti"}
+                      </Text>
+                    </Pressable>
+                  )}
+                </>
+              )}
               <View style={styles.formActions}>
                 <Pressable
                   accessibilityRole="button"
@@ -542,25 +712,27 @@ export function DailyReportsPanel({
                 >
                   <Text style={styles.cancelText}>Anulo</Text>
                 </Pressable>
-                <Pressable
-                  accessibilityRole="button"
-                  disabled={saving || choosingPhotos || locating}
-                  onPress={() => void submitReport()}
-                  style={[
-                    styles.saveButton,
-                    (saving || choosingPhotos) && styles.disabledButton,
-                  ]}
-                >
-                  {saving ? (
-                    <ActivityIndicator color="#ffffff" />
-                  ) : (
-                    <Text style={styles.saveButtonText}>Ruaj raportin</Text>
-                  )}
-                </Pressable>
+                {!offlineOnly && (
+                  <Pressable
+                    accessibilityRole="button"
+                    disabled={saving || choosingPhotos || locating}
+                    onPress={() => void submitReport()}
+                    style={[
+                      styles.saveButton,
+                      (saving || choosingPhotos) && styles.disabledButton,
+                    ]}
+                  >
+                    {saving ? (
+                      <ActivityIndicator color="#ffffff" />
+                    ) : (
+                      <Text style={styles.saveButtonText}>Ruaj raportin</Text>
+                    )}
+                  </Pressable>
+                )}
               </View>
-            </ScrollView>
+            </FormScrollView>
           </View>
-        </KeyboardAvoidingView>
+        </View>
       </Modal>
     </View>
   );
@@ -573,7 +745,6 @@ function ReportCard({
   report: DailyReportWithPhotos;
   styles: ReturnType<typeof createStyles>;
 }) {
-  const [preview, setPreview] = useState("");
   const [mapError, setMapError] = useState(false);
   const pin = report.pin;
   return (
@@ -619,56 +790,22 @@ function ReportCard({
           {mapError && <Text style={styles.errorText}>Harta nuk u hap.</Text>}
         </Pressable>
       )}
-      {report.photoUrls.length < report.photo_paths.length && (
-        <Text style={styles.errorText}>
-          Disa foto nuk u hapën. Rifresko raportet.
-        </Text>
-      )}
       {report.issues && (
         <View style={styles.issueBox}>
           <Text style={styles.issueLabel}>Probleme ose vonesa</Text>
           <Text style={styles.issueText}>{report.issues}</Text>
         </View>
       )}
-      {report.photoUrls.length > 0 && (
-        <ScrollView
-          horizontal
-          contentContainerStyle={styles.reportPhotos}
-          showsHorizontalScrollIndicator={false}
-        >
-          {report.photoUrls.map((photoUrl, index) => (
-            <Pressable
-              key={photoUrl}
-              accessibilityRole="button"
-              onPress={() => setPreview(photoUrl)}
-            >
-              <Image
-                accessibilityLabel={`Fotografia e raportit ditor ${index + 1}`}
-                source={{ uri: photoUrl }}
-                style={styles.reportPhoto}
-              />
-            </Pressable>
-          ))}
-        </ScrollView>
-      )}
-      {!!preview && (
-        <Modal visible onRequestClose={() => setPreview("")}>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Mbyll fotografinë"
-            style={{ flex: 1, backgroundColor: "#0e151d", paddingVertical: 55 }}
-            onPress={() => setPreview("")}
-          >
-            <Text style={{ color: "white", padding: 12, textAlign: "right" }}>
-              Mbyll ×
-            </Text>
-            <Image
-              source={{ uri: preview }}
-              style={{ flex: 1 }}
-              resizeMode="contain"
+      {report.photos.length > 0 && (
+        <View style={styles.reportPhotos}>
+          {report.photos.map((photo, index) => (
+            <PrivatePhoto
+              key={`${index}:${photo.url ?? photo.path}`}
+              photo={photo}
+              label={`Fotografia e raportit ditor ${index + 1}`}
             />
-          </Pressable>
-        </Modal>
+          ))}
+        </View>
       )}
     </View>
   );
@@ -873,8 +1010,12 @@ function createStyles(isDark: boolean) {
         fontWeight: "700",
       },
       issueText: { color: colors.text, fontSize: 13, lineHeight: 19 },
-      reportPhotos: { gap: 8, marginTop: 12 },
-      reportPhoto: { width: 112, height: 92, borderRadius: 10 },
+      reportPhotos: {
+        flexDirection: "row",
+        flexWrap: "wrap",
+        gap: 8,
+        marginTop: 12,
+      },
       loadMoreButton: {
         minHeight: 44,
         alignItems: "center",

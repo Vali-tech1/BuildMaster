@@ -5,10 +5,11 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import type { PropsWithChildren } from "react";
-import { supabase, supabaseConfigError } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
 import { riktheSesioniIruajtur } from "@/data/hyrja-offline";
 
 type SesioniContextValue = {
@@ -19,83 +20,72 @@ type SesioniContextValue = {
   error: string | null;
   passwordRecoveryPending: boolean;
   setPasswordRecoveryPending: (pending: boolean) => void;
-  invitationAcceptancePending: boolean;
-  setInvitationAcceptancePending: (pending: boolean) => void;
   refreshSession: () => Promise<void>;
 };
 
 const SesioniContext = createContext<SesioniContextValue | null>(null);
 
 export function SesioniProvider({ children }: PropsWithChildren) {
-  const [authLink, setAuthLink] = useState<string | null>(null);
+  const [authLink, setCurrentLink] = useState<string | null>(null);
+  // Initial URL and the native URL event can arrive during the same exchange.
+  const setAuthLink = useCallback((url: string | null) => {
+    setCurrentLink((current) => (url === null ? null : (current ?? url)));
+  }, []);
   const [session, setSession] = useState<Session | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [passwordRecoveryPending, setPasswordRecoveryPending] = useState(false);
-  const [invitationAcceptancePending, setInvitationAcceptancePending] =
-    useState(false);
+  const request = useRef({ id: 0 });
 
-  const refreshSession = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-
-    try {
-      setSession(await riktheSesioniIruajtur());
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : "Sesioni nuk u rikthye. Provo përsëri.",
-      );
-    } finally {
-      setLoading(false);
-    }
+  const restore = useCallback(() => {
+    const id = ++request.current.id;
+    return riktheSesioniIruajtur().then(
+      (stored) => {
+        if (id !== request.current.id) return;
+        setSession(stored);
+        setLoading(false);
+      },
+      (cause: unknown) => {
+        if (id !== request.current.id) return;
+        setError(
+          cause instanceof Error
+            ? cause.message
+            : "Sesioni nuk u rikthye. Provo përsëri.",
+        );
+        setLoading(false);
+      },
+    );
   }, []);
 
+  const refreshSession = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    return restore();
+  }, [restore]);
+
   useEffect(() => {
+    const current = request.current;
     let active = true;
-    let receivedAuthEvent = false;
+    void restore();
     const subscription = supabase?.auth.onAuthStateChange(
-      (_event, nextSession) => {
-        receivedAuthEvent = true;
-        if (active) {
-          setSession(nextSession);
-          if (_event === "SIGNED_OUT") {
-            setPasswordRecoveryPending(false);
-            setInvitationAcceptancePending(false);
-          }
-          setError(null);
-          setLoading(false);
-        }
+      (event, nextSession) => {
+        // INITIAL_SESSION can also be null on a failed refresh. Let
+        // getSession distinguish that case from a signed-out user.
+        if (!active || (event === "INITIAL_SESSION" && !nextSession)) return;
+        current.id++;
+        setSession(nextSession);
+        if (event === "SIGNED_OUT") setPasswordRecoveryPending(false);
+        setError(null);
+        setLoading(false);
       },
     ).data.subscription;
 
-    void riktheSesioniIruajtur()
-      .then((storedSession) => {
-        if (active && !receivedAuthEvent) {
-          setSession(storedSession);
-        }
-      })
-      .catch((cause: unknown) => {
-        if (active) {
-          setError(
-            cause instanceof Error
-              ? cause.message
-              : (supabaseConfigError ?? "Sesioni nuk u rikthye."),
-          );
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
-
     return () => {
       active = false;
+      current.id++;
       subscription?.unsubscribe();
     };
-  }, []);
+  }, [restore]);
 
   const value = useMemo(
     () => ({
@@ -106,8 +96,6 @@ export function SesioniProvider({ children }: PropsWithChildren) {
       error,
       passwordRecoveryPending,
       setPasswordRecoveryPending,
-      invitationAcceptancePending,
-      setInvitationAcceptancePending,
       refreshSession,
     }),
     [
@@ -116,7 +104,7 @@ export function SesioniProvider({ children }: PropsWithChildren) {
       loading,
       error,
       passwordRecoveryPending,
-      invitationAcceptancePending,
+      setAuthLink,
       refreshSession,
     ],
   );

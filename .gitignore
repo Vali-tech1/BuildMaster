@@ -50,3 +50,6 @@ example
 /supabase/.temp/
 /supabase/.branches/
 /.buildmaster-backups/
+
+# Separate local project, excluded from the BuildMaster source and EAS archive.
+/projekti-im/

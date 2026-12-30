@@ -1,8 +1,11 @@
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { dilNgaLlogaria } from "@/data/hyrja";
+import { disableNotifications } from "@/data/mobile-account";
+import { useSesioni } from "@/auth/sesioni";
 
 export function ButoniDil() {
+  const { session } = useSesioni();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -11,10 +14,14 @@ export function ButoniDil() {
     setError(null);
 
     try {
+      if (session)
+        await disableNotifications(session.user.id).catch(() => undefined);
       await dilNgaLlogaria();
     } catch (cause) {
       setError(
-        cause instanceof Error ? cause.message : "Dalja dështoi. Provo përsëri.",
+        cause instanceof Error
+          ? cause.message
+          : "Dalja dështoi. Provo përsëri.",
       );
     } finally {
       setLoading(false);

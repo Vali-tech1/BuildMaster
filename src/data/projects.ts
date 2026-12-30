@@ -60,45 +60,78 @@ async function attachProjectFinances(
   });
 }
 
-export async function getProjects(
-  organizationId?: string,
-): Promise<SupabaseProject[]> {
+export type TeamProject = Pick<SupabaseProject, "id" | "name" | "my_role">;
+
+export async function getTeamProjects(
+  organizationId: string,
+  isAdmin: boolean,
+): Promise<TeamProject[]> {
+  if (!supabase) throw new Error(supabaseConfigError ?? "Lidhja mungon.");
+  const { data, error } = await supabase
+    .from("projects")
+    .select("id,name")
+    .eq("organization_id", organizationId)
+    .order("created_at", { ascending: false });
+  if (error) throw new Error("Projektet e ekipit nuk u ngarkuan.");
+  if (!data.length) return [];
+  if (isAdmin) return data.map((p) => ({ ...p, my_role: "owner_admin" }));
+
+  const summary = await supabase.rpc("project_summary", {
+    p_ids: data.map((p) => p.id),
+  });
+  if (summary.error) throw new Error("Rolet e projekteve nuk u ngarkuan.");
+  const roles = new Map(summary.data.map((p) => [p.project_id, p.my_role]));
+  return data.flatMap((project) => {
+    const role = roles.get(project.id);
+    return role ? [{ ...project, my_role: role }] : [];
+  });
+}
+
+export async function setArchived(projectId: string, archived: boolean) {
+  if (!supabase) throw new Error("Lidhja mungon.");
+  const { error } = await supabase.rpc("archive_project", {
+    p_project: projectId,
+    p_archive: archived,
+  });
+  if (error)
+    throw new Error(
+      "Arkivi nuk u ndryshua. Verifiko rolin, statusin dhe migrimin e ri.",
+    );
+}
+
+async function loadSites(
+  filter: { org?: string; id?: string },
+  legacy = false,
+): Promise<ProjectWithoutFinances[]> {
   if (!supabase) {
     throw new Error(supabaseConfigError ?? "Supabase is not configured.");
   }
 
-  const projectQuery = supabase
-    .from("projects")
-    .select(projectFields)
-    .order("created_at", { ascending: false });
-  const { data, error } = organizationId
-    ? await projectQuery.eq("organization_id", organizationId)
-    : await projectQuery;
-
+  const table = supabase.from("projects");
+  const query = legacy
+    ? table.select(projectFields)
+    : table.select(`${projectFields},archived_at` as const);
+  query.order("created_at", { ascending: false });
+  if (filter.org) query.eq("organization_id", filter.org);
+  if (filter.id) query.eq("id", filter.id);
+  const { data, error } = await query;
+  if (!legacy && error?.code === "42703") return loadSites(filter, true);
   if (error) {
     throw new Error(`Nuk u morën projektet nga Supabase: ${error.message}`);
   }
 
-  return attachProjectFinances(data);
+  return data;
+}
+
+export async function getProjects(organizationId?: string) {
+  return attachProjectFinances(await loadSites({ org: organizationId }));
 }
 
 export async function getProjectById(
   id: string,
 ): Promise<SupabaseProject | null> {
-  if (!supabase) {
-    throw new Error(supabaseConfigError ?? "Supabase is not configured.");
-  }
-
-  const { data, error } = await supabase
-    .from("projects")
-    .select(projectFields)
-    .eq("id", id)
-    .maybeSingle();
-
-  if (error) {
-    throw new Error(`Nuk u mor projekti nga Supabase: ${error.message}`);
-  }
-
+  if (!id) return null;
+  const [data] = await loadSites({ id });
   if (!data) {
     return null;
   }

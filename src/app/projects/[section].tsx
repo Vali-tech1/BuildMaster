@@ -1,5 +1,6 @@
 import { getProjectById } from "@/data/projects";
 import { DailyReportsPanel } from "@/components/DailyReportsPanel";
+import { FormScrollView } from "@/components/FormScrollView";
 import { ProjectExpensesPanel } from "@/components/ProjectExpensesPanel";
 import { ProjectDetailsPanel } from "@/components/ProjectDetailsPanel";
 import type { SupabaseProject } from "@/data/supabaseProject.types";
@@ -12,7 +13,7 @@ import { Stack, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  ScrollView,
+  Pressable,
   StyleSheet,
   Text,
   useColorScheme,
@@ -47,6 +48,7 @@ export default function ProjectSectionScreen() {
   const projectId = Array.isArray(id) ? id[0] : id;
   const [project, setProject] = useState<SupabaseProject | null>(null);
   const [loading, setLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
   const [error, setError] = useState<string | null>(null);
 
   const isDark = useColorScheme() === "dark";
@@ -92,12 +94,12 @@ export default function ProjectSectionScreen() {
     return () => {
       active = false;
     };
-  }, [projectId]);
+  }, [projectId, attempt]);
 
   return (
     <SafeAreaView edges={["bottom"]} style={styles.safeArea}>
       <Stack.Screen options={{ title: sectionTitle }} />
-      <ScrollView
+      <FormScrollView
         contentContainerStyle={styles.content}
         style={styles.scrollView}
       >
@@ -106,7 +108,22 @@ export default function ProjectSectionScreen() {
             <ActivityIndicator color={styles.colors.accent} />
           </View>
         ) : error ? (
-          <Text style={styles.bodyText}>{error}</Text>
+          <View style={styles.panel}>
+            <Text accessibilityRole="alert" style={styles.bodyText}>
+              {error}
+            </Text>
+            {!!projectId && (
+              <Pressable
+                accessibilityRole="button"
+                onPress={() => setAttempt((value) => value + 1)}
+                style={{ paddingVertical: 12 }}
+              >
+                <Text style={[styles.bodyText, { fontWeight: "700" }]}>
+                  Provo përsëri
+                </Text>
+              </Pressable>
+            )}
+          </View>
         ) : !project ? (
           <Text style={styles.bodyText}>Projekti nuk u gjet.</Text>
         ) : section === "details" ? (
@@ -123,6 +140,8 @@ export default function ProjectSectionScreen() {
             <FinancesContent project={project} styles={styles} />
             {project.budget !== null && (
               <ProjectExpensesPanel
+                key={project.id}
+                archived={!!project.archived_at}
                 projectId={project.id}
                 onLedgerChanged={async () =>
                   setProject(await getProjectById(project.id))
@@ -138,19 +157,25 @@ export default function ProjectSectionScreen() {
           ) : (
             <DailyReportsPanel
               key={project.id}
+              archived={!!project.archived_at}
+              demo={project.is_demo}
               requireLocation={project.require_report_location}
               projectId={project.id}
               projectName={project.name}
             />
           )
         ) : section === "expenses" ? (
-          <ProjectExpensesPanel projectId={project.id} />
+          <ProjectExpensesPanel
+            archived={!!project.archived_at}
+            key={project.id}
+            projectId={project.id}
+          />
         ) : (
           <Text style={styles.bodyText}>
             Kjo pjesë e projektit nuk është e disponueshme.
           </Text>
         )}
-      </ScrollView>
+      </FormScrollView>
     </SafeAreaView>
   );
 }
@@ -204,22 +229,29 @@ function FinancesContent({
       />
       <View style={styles.progressHeader}>
         <Text style={styles.rowLabel}>Buxheti i shpenzuar</Text>
-        <Text style={styles.rowValue}>{spendingPercent}%</Text>
+        <Text style={styles.rowValue}>
+          {project.budget > 0 ? `${spendingPercent}%` : "Pa buxhet"}
+        </Text>
       </View>
-      <View
-        accessibilityRole="progressbar"
-        accessibilityLabel="Buxheti i shpenzuar"
-        accessibilityValue={{
-          min: 0,
-          max: 100,
-          now: boundedSpendingPercent,
-        }}
-        style={styles.progressTrack}
-      >
+      {project.budget > 0 && (
         <View
-          style={[styles.progressFill, { width: `${boundedSpendingPercent}%` }]}
-        />
-      </View>
+          accessibilityRole="progressbar"
+          accessibilityLabel="Buxheti i shpenzuar"
+          accessibilityValue={{
+            min: 0,
+            max: 100,
+            now: boundedSpendingPercent,
+          }}
+          style={styles.progressTrack}
+        >
+          <View
+            style={[
+              styles.progressFill,
+              { width: `${boundedSpendingPercent}%` },
+            ]}
+          />
+        </View>
+      )}
     </View>
   );
 }

@@ -1,9 +1,56 @@
 import { supabase, supabaseConfigError } from "@/lib/supabase";
 import type { DailyReport } from "@/data/supabaseProject.types";
+import type { PdfReport } from "@/utils/report-pdf";
+import {
+  PHOTO_BUCKET,
+  PHOTO_MAX_BYTES,
+  PHOTO_URL_TTL_SECONDS,
+  getPrivatePhotoLinks,
+  type PrivatePhotoSource,
+} from "@/data/private-photos";
 
-const PHOTO_BUCKET = "daily-report-photos";
-const PHOTO_MAX_BYTES = 8 * 1024 * 1024;
-const PHOTO_URL_TTL_SECONDS = 60 * 60;
+export async function getExportRows(
+  projectId: string,
+  start: string,
+  end: string,
+) {
+  const client = getSupabase();
+  const rows: PdfReport[] = [];
+  const size = 100;
+  for (let offset = 0; ; offset += size) {
+    const { data, error } = await client
+      .from("daily_reports")
+      .select(
+        "report_date,author_id,work_description,progress_percent,issues,photo_paths",
+      )
+      .eq("project_id", projectId)
+      .gte("report_date", start)
+      .lte("report_date", end)
+      .order("report_date")
+      .order("created_at")
+      .order("id")
+      .range(offset, offset + size - 1);
+    if (error) throw new Error("Raportet nuk u ngarkuan për PDF.");
+    if (!data.length) break;
+    const profiles = await client.rpc("project_contributors", {
+      p_project: projectId,
+      p_users: [...new Set(data.map((r) => r.author_id))],
+    });
+    if (profiles.error) throw new Error("Autorët nuk u ngarkuan.");
+    const names = new Map(
+      profiles.data.map((p) => [p.user_id, p.display_name]),
+    );
+    for (const { author_id, photo_paths, ...row } of data) {
+      rows.push({
+        ...row,
+        author: names.get(author_id) ?? "Anëtar i ekipit",
+        photos: photo_paths.length,
+      });
+    }
+    if (data.length < size) break;
+  }
+  return rows;
+}
 
 export type DailyReportPhotoUpload = {
   base64: string;
@@ -16,7 +63,7 @@ export type ReportPin = {
 };
 export type DailyReportWithPhotos = DailyReport & {
   pin: ReportPin | null;
-  photoUrls: string[];
+  photos: PrivatePhotoSource[];
   authorName: string;
 };
 
@@ -94,57 +141,46 @@ export async function getDailyReports(
     throw new Error(`Raportet nuk u ngarkuan: ${error.message}`);
   }
 
-  const pins = new Map<string, ReportPin>();
-  if (data.length) {
-    const { data: locations, error: pinError } = await client
+  if (!data.length) return { reports: [], hasMore: false };
+  const hasMore = data.length > pageSize;
+  const page = data.slice(0, pageSize);
+  const authorIds = [...new Set(page.map((report) => report.author_id))];
+  const [locations, profiles, links] = await Promise.all([
+    client
       .from("report_locations")
       .select("report_id,latitude,longitude,accuracy_m")
       .in(
         "report_id",
-        data.slice(0, pageSize).map((r) => r.id),
-      );
-    if (pinError)
-      throw new Error("Vendndodhjet nuk u ngarkuan. Provo përsëri.");
-    for (const location of locations) pins.set(location.report_id, location);
-  }
-  const authorIds = [
-    ...new Set(data.slice(0, pageSize).map((report) => report.author_id)),
-  ];
-  const authorNames = new Map<string, string>();
-  if (authorIds.length > 0) {
-    const { data: profiles, error: profilesError } = await client.rpc(
-      "project_contributors",
-      { p_project: projectId, p_users: authorIds },
-    );
-    if (profilesError) {
-      throw new Error(`Autorët nuk u ngarkuan: ${profilesError.message}`);
-    }
-    for (const profile of profiles)
-      authorNames.set(profile.user_id, profile.display_name);
-  }
-
-  const hasMore = data.length > pageSize;
-  const page = data.slice(0, pageSize);
-  const paths = [...new Set(page.flatMap((r) => r.photo_paths))];
-  const links = new Map<string, string>();
-  if (paths.length) {
-    const { data: urls } = await client.storage
-      .from(PHOTO_BUCKET)
-      .createSignedUrls(paths, PHOTO_URL_TTL_SECONDS);
-    for (const url of urls ?? [])
-      if (url.path && url.signedUrl && !url.error)
-        links.set(url.path, url.signedUrl);
-  }
+        page.map((r) => r.id),
+      ),
+    client.rpc("project_contributors", {
+      p_project: projectId,
+      p_users: authorIds,
+    }),
+    getPrivatePhotoLinks(page.flatMap((r) => r.photo_paths)),
+  ]);
+  if (locations.error)
+    throw new Error("Vendndodhjet nuk u ngarkuan. Provo përsëri.");
+  if (profiles.error)
+    throw new Error(`Autorët nuk u ngarkuan: ${profiles.error.message}`);
+  const pins = new Map(locations.data.map((pin) => [pin.report_id, pin]));
+  const authorNames = new Map(
+    profiles.data.map((p) => [p.user_id, p.display_name]),
+  );
   const reports = page.map((report) => ({
     ...report,
     pin: pins.get(report.id) ?? null,
-    photoUrls: report.photo_paths.flatMap((path) => links.get(path) ?? []),
+    photos: report.photo_paths.map((path) => ({
+      path,
+      url: links.get(path) ?? null,
+    })),
     authorName: authorNames.get(report.author_id) ?? "Anëtar i ekipit",
   }));
   return { reports, hasMore };
 }
 
 export async function createDailyReport(input: {
+  draftId?: string;
   projectId: string;
   reportDate: string;
   workDescription: string;
@@ -152,7 +188,7 @@ export async function createDailyReport(input: {
   pin: ReportPin | null;
   issues: string | null;
   photos: DailyReportPhotoUpload[];
-}): Promise<void> {
+}): Promise<"saved" | "already-saved"> {
   const client = getSupabase();
 
   if (input.photos.length > 5) {
@@ -195,7 +231,7 @@ export async function createDailyReport(input: {
       uploadedPaths.push(path);
     }
 
-    const { error } = await client.rpc("create_daily_report", {
+    const args = {
       p_project_id: input.projectId,
       p_report_date: input.reportDate,
       p_work_description: input.workDescription,
@@ -205,16 +241,30 @@ export async function createDailyReport(input: {
       p_accuracy: input.pin?.accuracy_m ?? null,
       p_issues: input.issues,
       p_photo_paths: uploadedPaths,
-    });
-
+    };
+    const { error, data } = input.draftId
+      ? await client.rpc("submit_report_draft", {
+          ...args,
+          p_draft: input.draftId,
+        })
+      : await client.rpc("create_daily_report", args);
     if (error) {
+      if (input.draftId && error.code === "PGRST202")
+        throw new Error(
+          "Dërgimi i drafteve kërkon përditësimin e Supabase. Kopja lokale është ruajtur.",
+        );
       throw new Error(
         error.message.startsWith("Location")
           ? "Rregulli i vendndodhjes ndryshoi. Hape projektin përsëri."
           : "Raporti nuk u ruajt. Kontrollo lidhjen dhe rifresko historikun para riprovës.",
       );
     }
+    if (data === false) {
+      await removeUploadedPhotos(uploadedPaths);
+      return "already-saved";
+    }
+    return "saved";
   } catch (cause) {
-    await rollbackPhotos(uploadedPaths, cause);
+    return rollbackPhotos(uploadedPaths, cause);
   }
 }

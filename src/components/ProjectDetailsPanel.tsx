@@ -1,15 +1,20 @@
-import { setLocationRule, updateProjectDetails } from "@/data/projects";
-import type {
-  ProjectStatus,
-  SupabaseProject,
-} from "@/data/supabaseProject.types";
-import { calculateProjectProgress } from "@/utils/construction-project";
+import {
+  setArchived,
+  setLocationRule,
+  updateProjectDetails,
+} from "@/data/projects";
+import { FormScrollView } from "@/components/FormScrollView";
+import type { SupabaseProject } from "@/data/supabaseProject.types";
+import {
+  calculateProjectProgress,
+  projectStatuses,
+  statusLabels,
+} from "@/utils/construction-project";
 import { useState } from "react";
 import {
   ActivityIndicator,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -17,13 +22,6 @@ import {
   useColorScheme,
   View,
 } from "react-native";
-
-const statuses: { value: ProjectStatus; label: string }[] = [
-  { value: "Planned", label: "Planifikuar" },
-  { value: "In Progress", label: "Në zhvillim" },
-  { value: "Delayed", label: "Me vonesë" },
-  { value: "Completed", label: "Përfunduar" },
-];
 
 export function ProjectDetailsPanel({
   project,
@@ -43,6 +41,21 @@ export function ProjectDetailsPanel({
   const [status, setStatus] = useState(project.status);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  async function toggleArchive() {
+    setSaving(true);
+    setError(null);
+    try {
+      await setArchived(project.id, !project.archived_at);
+      onUpdated({
+        ...project,
+        archived_at: project.archived_at ? null : new Date().toISOString(),
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Arkivi nuk u ndryshua.");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function changeRule(required: boolean) {
     setError(null);
@@ -100,7 +113,7 @@ export function ProjectDetailsPanel({
             {project.location ?? "Lokacioni nuk është dhënë"}
           </Text>
         </View>
-        {canEdit && (
+        {canEdit && !project.archived_at && (
           <Pressable
             accessibilityRole="button"
             disabled={saving}
@@ -111,9 +124,7 @@ export function ProjectDetailsPanel({
           </Pressable>
         )}
       </View>
-      <Text style={styles.status}>
-        {statuses.find((item) => item.value === project.status)?.label}
-      </Text>
+      <Text style={styles.status}>{statusLabels[project.status]}</Text>
       <View style={styles.progressRow}>
         <Text style={styles.muted}>Progresi i projektit</Text>
         <Text style={styles.progress}>
@@ -143,13 +154,34 @@ export function ProjectDetailsPanel({
         </View>
         {project.my_role === "owner_admin" && (
           <Switch
-            disabled={saving}
+            disabled={saving || !!project.archived_at}
             accessibilityLabel="Kërko vendndodhjen në raporte"
             value={project.require_report_location}
             onValueChange={(v) => void changeRule(v)}
           />
         )}
       </View>
+      {!!project.archived_at && (
+        <Text style={styles.strongLabel}>Projekt i arkivuar</Text>
+      )}
+      {project.my_role === "owner_admin" && project.status === "Completed" && (
+        <>
+          <Text style={styles.subtitle}>
+            Arkivi ruan historikun dhe bllokon raportet dhe shpenzimet e reja.
+            Mund ta rikthesh projektin kur të duash.
+          </Text>
+          <Pressable
+            accessibilityRole="button"
+            disabled={saving}
+            onPress={() => void toggleArchive()}
+            style={styles.editButton}
+          >
+            <Text style={styles.editText}>
+              {project.archived_at ? "Rikthe projektin" : "Arkivo projektin"}
+            </Text>
+          </Pressable>
+        </>
+      )}
       {!!error && !visible && <Text style={styles.error}>{error}</Text>}
       <Modal
         animationType="slide"
@@ -161,10 +193,7 @@ export function ProjectDetailsPanel({
       >
         <View style={styles.backdrop}>
           <View style={styles.sheet}>
-            <ScrollView
-              contentContainerStyle={styles.form}
-              keyboardShouldPersistTaps="handled"
-            >
+            <FormScrollView contentContainerStyle={styles.form}>
               <Text style={styles.title}>Ndrysho projektin</Text>
               <Field
                 label="Emri i projektit *"
@@ -190,24 +219,24 @@ export function ProjectDetailsPanel({
               />
               <Text style={styles.label}>Statusi</Text>
               <View style={styles.statusOptions}>
-                {statuses.map((item) => (
+                {projectStatuses.map((option) => (
                   <Pressable
-                    key={item.value}
+                    key={option}
                     accessibilityRole="button"
-                    accessibilityState={{ selected: status === item.value }}
-                    onPress={() => setStatus(item.value)}
+                    accessibilityState={{ selected: status === option }}
+                    onPress={() => setStatus(option)}
                     style={[
                       styles.statusOption,
-                      status === item.value && styles.statusSelected,
+                      status === option && styles.statusSelected,
                     ]}
                   >
                     <Text
                       style={[
                         styles.statusText,
-                        status === item.value && styles.statusTextSelected,
+                        status === option && styles.statusTextSelected,
                       ]}
                     >
-                      {item.label}
+                      {statusLabels[option]}
                     </Text>
                   </Pressable>
                 ))}
@@ -237,7 +266,7 @@ export function ProjectDetailsPanel({
                   )}
                 </Pressable>
               </View>
-            </ScrollView>
+            </FormScrollView>
           </View>
         </View>
       </Modal>

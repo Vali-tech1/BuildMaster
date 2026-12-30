@@ -1,3 +1,10 @@
+import {
+  PHOTO_BUCKET,
+  PHOTO_MAX_BYTES,
+  PHOTO_URL_TTL_SECONDS,
+  getPrivatePhotoLinks,
+  type PrivatePhotoSource,
+} from "@/data/private-photos";
 import { supabase, supabaseConfigError } from "@/lib/supabase";
 import type {
   ProjectExpense,
@@ -8,7 +15,7 @@ import type {
 export type ProjectExpenseWithNames = ProjectExpense & {
   creatorName: string;
   reviewerName: string | null;
-  receiptUrl: string | null;
+  receipt: PrivatePhotoSource | null;
 };
 
 export type ProjectExpensePermissions = {
@@ -40,65 +47,62 @@ export async function getProjectExpensePermissions(
   };
 }
 
-export async function getProjectExpenses(
-  projectId: string,
-): Promise<ProjectExpenseWithNames[]> {
+const PAGE_SIZE = 20;
+
+export async function getProjectExpenses(projectId: string, offset = 0) {
   const client = getSupabase();
   const { data, error } = await client
     .from("project_expenses")
     .select("*")
     .eq("project_id", projectId)
     .order("expense_date", { ascending: false })
-    .order("created_at", { ascending: false });
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false })
+    .range(offset, offset + PAGE_SIZE);
 
   if (error) {
     throw new Error(`Shpenzimet nuk u ngarkuan: ${error.message}`);
   }
 
+  const page = data.slice(0, PAGE_SIZE);
   const userIds = [
     ...new Set(
-      data.flatMap((expense) =>
+      page.flatMap((expense) =>
         [expense.created_by, expense.reviewed_by].filter(
           (id): id is string => id !== null,
         ),
       ),
     ),
   ];
-  const names = new Map<string, string>();
-
-  if (userIds.length > 0) {
-    const { data: profiles, error: profilesError } = await client.rpc(
-      "project_contributors",
-      { p_project: projectId, p_users: userIds },
-    );
-    if (profilesError) {
-      throw new Error(
-        `Emrat e ekipit nuk u ngarkuan: ${profilesError.message}`,
-      );
-    }
-    for (const profile of profiles)
-      names.set(profile.user_id, profile.display_name);
-  }
-
-  return Promise.all(
-    data.map(async (expense) => {
-      let receiptUrl: string | null = null;
-      if (expense.receipt_path) {
-        const { data: signed, error: signedError } = await client.storage
-          .from("daily-report-photos")
-          .createSignedUrl(expense.receipt_path, 60 * 60);
-        if (!signedError) receiptUrl = signed.signedUrl;
-      }
-      return {
-        ...expense,
-        creatorName: names.get(expense.created_by) ?? "Anëtar i ekipit",
-        reviewerName: expense.reviewed_by
-          ? (names.get(expense.reviewed_by) ?? "Anëtar i ekipit")
-          : null,
-        receiptUrl,
-      };
-    }),
-  );
+  const [profiles, links] = await Promise.all([
+    userIds.length
+      ? client.rpc("project_contributors", {
+          p_project: projectId,
+          p_users: userIds,
+        })
+      : { data: [], error: null },
+    getPrivatePhotoLinks(page.flatMap((expense) => expense.receipt_path ?? [])),
+  ]);
+  if (profiles.error)
+    throw new Error(`Emrat e ekipit nuk u ngarkuan: ${profiles.error.message}`);
+  const names = new Map(profiles.data.map((p) => [p.user_id, p.display_name]));
+  const expenses: ProjectExpenseWithNames[] = page.map((expense) => ({
+    ...expense,
+    creatorName: names.get(expense.created_by) ?? "Anëtar i ekipit",
+    reviewerName: expense.reviewed_by
+      ? (names.get(expense.reviewed_by) ?? "Anëtar i ekipit")
+      : null,
+    receipt: expense.receipt_path
+      ? {
+          path: expense.receipt_path,
+          url: links.get(expense.receipt_path) ?? null,
+        }
+      : null,
+  }));
+  return {
+    expenses,
+    nextOffset: data.length > PAGE_SIZE ? offset + PAGE_SIZE : null,
+  };
 }
 
 export async function createProjectExpense(input: {
@@ -122,7 +126,7 @@ export async function createProjectExpense(input: {
           : input.receiptBase64.endsWith("=")
             ? 1
             : 0);
-      if (byteLength > 8 * 1024 * 1024)
+      if (byteLength > PHOTO_MAX_BYTES)
         throw new Error(
           "Fotografia e faturës duhet të jetë më e vogël se 8 MB.",
         );
@@ -135,10 +139,10 @@ export async function createProjectExpense(input: {
         throw new Error("Hyr përsëri për të bashkëngjitur faturën.");
       uploadedPath = `${userData.user.id}/${input.projectId}/expenses/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.jpg`;
       const { error: uploadError } = await client.storage
-        .from("daily-report-photos")
+        .from(PHOTO_BUCKET)
         .upload(uploadedPath, bytes.buffer, {
           contentType: "image/jpeg",
-          cacheControl: "3600",
+          cacheControl: String(PHOTO_URL_TTL_SECONDS),
           upsert: false,
         });
       if (uploadError)
@@ -160,7 +164,7 @@ export async function createProjectExpense(input: {
   } catch (cause) {
     if (uploadedPath) {
       const { error: cleanupError } = await client.storage
-        .from("daily-report-photos")
+        .from(PHOTO_BUCKET)
         .remove([uploadedPath]);
       if (cleanupError) {
         const message =

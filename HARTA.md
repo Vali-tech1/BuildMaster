@@ -10,7 +10,11 @@ Harta e produktit e BuildMaster bazohet në nevojat e përmendura në tri interv
 4. **Historiku i progresit** – qasja në përditësimet e mëparshme të projektit.
 5. **Pasqyra e shpenzimeve të projektit** – regjistrimi dhe shikimi i shpenzimeve, përfshirë ato të paplanifikuara.
 
-Këto pika paraqesin fushëveprimin e synuar të MVP-së; jo të gjitha janë përfunduar. Aplikacioni lexon projektet nga Supabase dhe përfshin raportet ditore me përshkrim pune, progres, çështje/vonesa dhe fotografi. Shpenzimet regjistrohen në regjistër të veçantë me përfitues, arsye, kategori, foto të faturës dhe shqyrtim. Migrimi `supabase/migrations/20261214200000_project_expense_ledger.sql` varet nga migrimi i kompanive dhe migrimet paraprake të raporteve/bucket-it; zbatohet në databazën e synuar para përdorimit. Raportet e eksportueshme mbeten të planifikuara.
+Aplikacioni lexon projektet nga Supabase dhe përfshin raportet ditore me përshkrim pune, progres, çështje, vonesa dhe fotografi. Shpenzimet regjistrohen në regjistër të veçantë me përfitues, arsye, kategori, foto të faturës dhe shqyrtim. Për rendin e migrimeve shih [udhëzimet e instalimit](README.md).
+
+## Versioni i provës i 30 dhjetorit
+
+Raportet PDF javore dhe mujore krijohen me kërkesë. Për draftet, njoftimet, fshirjen e llogarisë, grafikët financiarë dhe arkivin shih [udhëzuesin e provës](PROVA-MOBILE.md).
 
 ## Funksionalitete të planifikuara për versionet e ardhshme
 

@@ -2,18 +2,21 @@
 with expected(rel) as (
   values ('projects'),('daily_reports'),('profiles'),('organizations'),
     ('organization_memberships'),('project_memberships'),('organization_invitations'),
-    ('project_expenses'),('project_expense_events'),('report_locations')
+    ('project_expenses'),('project_expense_events'),('report_locations'),('push_devices'),('push_events')
 ), relations as (
   select e.rel,c.oid,c.relrowsecurity
   from expected e left join pg_class c on c.oid = to_regclass('public.' || e.rel)
 ), api(signature) as (
   values ('get_my_organizations()'), ('create_organization(text)'), ('set_default_organization(uuid)'),
     ('rename_company(uuid,text)'), ('register_employee(uuid,uuid,text,text,text)'),
+    ('create_employee_code(uuid,uuid,text,text,text)'),
     ('get_organization_members(uuid,uuid)'), ('is_company_founder(uuid)'),
     ('assign_project_member(uuid,uuid,text)'), ('manage_company_member(uuid,uuid,text,uuid)'),
     ('revoke_invitation(uuid)'), ('accept_company_invitation(text)'), ('cancel_company_invitation(text)'),
     ('add_project(uuid,text,text,text,text,integer,numeric,boolean)'),
     ('project_summary(uuid[])'), ('project_contributors(uuid,uuid[])'),
+    ('archive_project(uuid,boolean)'),('transfer_founder(uuid,uuid)'),('can_close_account()'),('set_push_device(text,boolean)'),
+    ('submit_report_draft(uuid,uuid,date,text,integer,text,text[],double precision,double precision,double precision)'),
     ('set_report_location_required(uuid,boolean)'),
     ('create_daily_report(uuid,date,text,integer,text,text[],double precision,double precision,double precision)'),
     ('get_project_financials(uuid[])'), ('get_project_expense_permissions(uuid)'),

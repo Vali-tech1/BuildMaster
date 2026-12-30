@@ -20,11 +20,12 @@ for (const upgrade of [false, true])
       await db.exec(`
     create role anon;
     create role authenticated;
+    create role service_role;
     create schema extensions;
     create schema auth;
     create schema storage;
     grant usage on schema auth,storage,extensions to authenticated;
-    create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb,created_at timestamptz default now());
+    create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb,created_at timestamptz default now(),deleted_at timestamptz);
     create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.uid',true),'')::uuid $$;
     create function auth.jwt() returns jsonb language sql stable security definer as $$ select jsonb_build_object('email',email) from auth.users where id=auth.uid() $$;
     create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
@@ -232,6 +233,91 @@ for (const upgrade of [false, true])
           );
         },
       );
+      await t.test(
+        "five-character codes retain scope, expiry, email binding and the rolling attempt limit",
+        async () => {
+          const issue = (address = null, role = "worker") =>
+            value(
+              "select create_employee_code($1,$2,'Worker Test',$3,$4)",
+              org,
+              site,
+              address,
+              role,
+            );
+          const guest = crypto.randomUUID();
+          await db.exec("reset role");
+          await rows(
+            "insert into auth.users(id,email) values($1,$2)",
+            guest,
+            guest + "@example.test",
+          );
+          await db.exec("set role authenticated");
+          await login(owner);
+          await assert.rejects(issue(null, "finance"));
+          const unbound = await issue();
+          const bound = await issue(guest + "@example.test", "site_supervisor");
+          for (const short of [unbound, bound]) {
+            assert.match(short, /^[A-HJ-NP-Z2-9]{5}$/);
+            assert.match(short, /[A-Z]/);
+            assert.match(short, /[2-9]/);
+          }
+          assert.notEqual(unbound, bound);
+          const lifetimes = await rows(
+            "select email is null as transferable, round(extract(epoch from expires_at-created_at))::int as seconds from organization_invitations where employee_name='Worker Test' order by seconds",
+          );
+          assert.deepEqual(lifetimes, [
+            { transferable: true, seconds: 900 },
+            { transferable: false, seconds: 604800 },
+          ]);
+          await login(worker);
+          assert.equal(await accept(bound), null);
+          await assert.rejects(issue());
+          await assert.rejects(
+            value(
+              "select buildmaster_invite.accept_company_invitation($1)",
+              unbound,
+            ),
+            /permission denied/,
+          );
+          await login(guest);
+          for (let i = 0; i < 5; i++) assert.equal(await accept("00000"), null);
+          await assert.rejects(accept(unbound), /attempt limit/);
+          await db.exec("reset role");
+          await rows(
+            "update buildmaster_invite.attempts set times=array[now()-interval '16 minutes'] where user_id=$1",
+            guest,
+          );
+          await db.exec("set role authenticated");
+          await login(guest);
+          assert.equal(await accept(" " + bound.toLowerCase() + " "), org);
+          assert.equal(await accept(bound), null);
+          assert.equal(
+            await value(
+              "select my_role from project_summary(array[$1]::uuid[])",
+              site,
+            ),
+            "site_supervisor",
+          );
+          await login(owner);
+          await value(
+            "select revoke_invitation(id) from organization_invitations where employee_name='Worker Test' and email is null",
+          );
+          await login(guest);
+          assert.equal(await accept(unbound), null);
+          await login(owner);
+          const workerCode = await issue();
+          await login(guest);
+          assert.equal(await accept(workerCode), org);
+          assert.equal(
+            await value(
+              "select my_role from project_summary(array[$1]::uuid[])",
+              site,
+            ),
+            "worker",
+          );
+          await login(owner);
+        },
+      );
       const code = await invite();
       await t.test("cancelled and single-use invitations", async () => {
         await login(worker);
@@ -279,10 +365,11 @@ for (const upgrade of [false, true])
           action,
           site,
         );
-      const expense = () =>
+      const expense = (receiptPath = null) =>
         value(
-          "select create_project_expense($1,current_date,15.75,'labor','Ekipi','Puna',true,null)",
+          "select create_project_expense($1,current_date,15.75,'labor','Ekipi','Puna',true,$2)",
           site,
+          receiptPath,
         );
       await t.test(
         "photos, mandatory GPS, progress, evidence and role restrictions",
@@ -337,20 +424,98 @@ for (const upgrade of [false, true])
         },
       );
       await t.test(
+        "mobile drafts, private notifications and reversible archive",
+        async () => {
+          await login(owner);
+          const token = "ExpoPushToken[demo_phone_1234]";
+          await value("select set_push_device($1,true)", token);
+          await assert.rejects(rows("select * from push_devices"));
+          await assert.rejects(value("select archive_project($1,true)", site));
+          await login(worker);
+          await assert.rejects(value("select archive_project($1,true)", site));
+          const draft = crypto.randomUUID();
+          const send = () =>
+            value(
+              "select submit_report_draft($1,$2,current_date,'Punë',null,null,'{}',null,null,null)",
+              draft,
+              site,
+            );
+          assert.equal(await send(), true);
+          assert.equal(await send(), false);
+          await db.exec("reset role");
+          const event = await value(
+            "select id from push_events where actor=$1 order by created_at desc limit 1",
+            worker,
+          );
+          await db.exec("set role authenticated");
+          const deliver = () =>
+            rows("select * from claim_push_event($1)", event);
+          await assert.rejects(deliver());
+          await db.exec("set role service_role");
+          assert.deepEqual(await deliver(), [
+            { device: token, event_kind: "report" },
+          ]);
+          assert.deepEqual(await deliver(), []);
+          await db.exec("set role authenticated");
+          await login(owner);
+          await value("select set_push_device($1,false)", token);
+          await rows(
+            "update projects set status='Completed' where id=$1",
+            site,
+          );
+          await value("select archive_project($1,true)", site);
+          await assert.rejects(expense(), /Archived/);
+          await assert.rejects(
+            value(
+              "select create_daily_report($1,current_date,'Punë',null,null,'{}',null,null,null)",
+              site,
+            ),
+            /Archived/,
+          );
+          await assert.rejects(
+            rows("update projects set status='Delayed' where id=$1", site),
+          );
+          assert.equal(await canSee("daily_reports"), 4);
+          await value("select archive_project($1,false)", site);
+        },
+      );
+      await t.test(
         "supervisor submission, finance review, founder delegation and removal",
         async () => {
           await login(owner);
           await assign("site_supervisor");
           await login(worker);
-          const bill = await expense();
+          const receiptPath = worker + "/" + site + "/expenses/receipt.jpg";
+          await rows(
+            "insert into storage.objects values('daily-report-photos',$1)",
+            receiptPath,
+          );
+          const bill = await expense(receiptPath);
+          const visibleReceipt = () =>
+            rows(
+              "select name from storage.objects where bucket_id='daily-report-photos' and name=$1",
+              receiptPath,
+            );
           const review = () =>
             value("select review_project_expense($1,'approved',null)", bill);
           await assert.rejects(review());
+          await login(other);
+          assert.deepEqual(await visibleReceipt(), []);
           await login(owner);
+          assert.equal(
+            await value(
+              "select receipt_path from project_expenses where id=$1 and status='submitted'",
+              bill,
+            ),
+            receiptPath,
+          );
+          assert.deepEqual(await visibleReceipt(), [{ name: receiptPath }]);
           await assign("finance");
           await login(worker);
           assert.equal(await canSee("daily_reports"), 0);
-          assert.equal(await canSee("storage.objects"), 0);
+          assert.deepEqual(await rows("select name from storage.objects"), [
+            { name: receiptPath },
+          ]);
           await review();
           await assert.rejects(review());
           assert.equal(
@@ -366,6 +531,7 @@ for (const upgrade of [false, true])
           await manage("unassign");
           await login(worker);
           assert.equal(await canSee("projects"), 0);
+          assert.deepEqual(await visibleReceipt(), []);
           await login(owner);
           await manage("owner_admin");
           await login(worker);
@@ -383,6 +549,56 @@ for (const upgrade of [false, true])
             (await rows("select * from get_my_organizations()")).length,
             0,
           );
+        },
+      );
+      await t.test(
+        "deletion requires founder succession and preserves the site ledger",
+        async () => {
+          await login(owner);
+          assert.equal(await value("select can_close_account()"), false);
+          const close = () =>
+            rows(
+              "update auth.users set email=null,deleted_at=now() where id=$1",
+              owner,
+            );
+          await db.exec("reset role");
+          await assert.rejects(close(), /Transfer company ownership/);
+          await db.exec("set role authenticated");
+          const transfer = () =>
+            value("select transfer_founder($1,$2)", org, other);
+          await assert.rejects(transfer());
+          await value(
+            "select manage_company_member($1,$2,'owner_admin')",
+            org,
+            other,
+          );
+          await transfer();
+          assert.equal(await value("select can_close_account()"), true);
+          await value(
+            "select set_push_device($1,true)",
+            "ExpoPushToken[old_device_1234]",
+          );
+          await db.exec("reset role");
+          await close();
+          assert.equal(
+            await value(
+              "select count(*)::int from push_devices where user_id=$1",
+              owner,
+            ),
+            0,
+          );
+          assert.equal(
+            await value(
+              "select count(*)::int from profiles where user_id=$1",
+              owner,
+            ),
+            0,
+          );
+          await db.exec("set role authenticated");
+          assert.equal(await canSee("projects"), 0);
+          await login(other);
+          assert.equal(await value("select is_company_founder($1)", org), true);
+          assert.equal(await canSee("project_expenses"), 1);
         },
       );
     },

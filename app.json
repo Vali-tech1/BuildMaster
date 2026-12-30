@@ -27,6 +27,7 @@
     },
     "plugins": [
       "expo-router",
+      "expo-notifications",
       [
         "expo-image-picker",
         {
@@ -48,12 +49,15 @@
         {
           "locationWhenInUsePermission": "Shto vendndodhjen një herë në raportin e këtij kantieri.",
           "locationAlwaysAndWhenInUsePermission": false,
+          "motionUsagePermission": false,
           "locationAlwaysPermission": false
         }
       ],
       "expo-image",
       "expo-status-bar",
-      "expo-web-browser"
+      "expo-web-browser",
+      "expo-sharing",
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true,

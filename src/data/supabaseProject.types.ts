@@ -9,6 +9,7 @@ export type ProjectSummary = {
 };
 export type SupabaseProject = ProjectRow & ProjectSummary;
 export type ProjectRow = {
+  archived_at?: string | null;
   is_demo: boolean;
   require_report_location: boolean;
   id: string;
@@ -235,9 +236,32 @@ export type Database = {
     };
     Views: { [_ in never]: never };
     Functions: {
+      archive_project: {
+        Args: { p_project: string; p_archive: boolean };
+        Returns: undefined;
+      };
+      transfer_founder: {
+        Args: { p_org: string; p_successor: string };
+        Returns: undefined;
+      };
+      set_push_device: {
+        Args: { p_token: string; p_enabled: boolean };
+        Returns: undefined;
+      };
+      can_close_account: { Args: Record<never, never>; Returns: boolean };
+      submit_report_draft: {
+        Args: Database["public"]["Functions"]["create_daily_report"]["Args"] & {
+          p_draft: string;
+        };
+        Returns: boolean;
+      };
       project_contributors: {
         Args: { p_project: string; p_users: string[] };
         Returns: { user_id: string; display_name: string }[];
+      };
+      create_employee_code: {
+        Args: Database["public"]["Functions"]["register_employee"]["Args"];
+        Returns: string;
       };
       register_employee: {
         Args: {
@@ -360,7 +384,7 @@ export type Database = {
       };
       accept_company_invitation: {
         Args: { p_code: string };
-        Returns: string;
+        Returns: string | null;
       };
       cancel_company_invitation: {
         Args: { p_code: string };

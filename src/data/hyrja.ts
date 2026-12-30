@@ -18,8 +18,19 @@ function getAuthLinkParameters(url: string): Record<string, string> {
   );
 }
 
-export function eshteLidhjeRikthimi(url: string): boolean {
-  return /(?:[?&#])type=recovery(?:[&#]|$)/.test(url);
+export function isAuthCallback(url: string, expected: string): boolean {
+  const target = (value: string) =>
+    value.split(/[?#]/, 1)[0].replace(/\/$/, "");
+  if (!expected || target(url) !== target(expected)) return false;
+  const params = getAuthLinkParameters(url);
+  return Boolean(
+    params.code ||
+    params.access_token ||
+    params.token_hash ||
+    params.invite_code ||
+    params.error ||
+    params.error_description,
+  );
 }
 
 export function getInvitationCodeFromAuthUrl(url: string): string | null {

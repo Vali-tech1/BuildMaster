@@ -1,14 +1,21 @@
+import { PrivatePhoto } from "@/components/PrivatePhoto";
+import { FormScrollView } from "@/components/FormScrollView";
 import {
   createProjectExpense,
   getProjectExpenses,
   getProjectExpensePermissions,
+  type ProjectExpenseWithNames,
   reviewProjectExpense,
 } from "@/data/project-expenses";
 import type {
   ProjectExpenseCategory,
   ProjectExpenseStatus,
 } from "@/data/supabaseProject.types";
-import { formatProjectDate } from "@/utils/construction-project";
+import {
+  expenseTotals,
+  formatProjectDate,
+  mergeHistory,
+} from "@/utils/construction-project";
 import { pickSitePhotos, type SitePhoto } from "@/utils/site-photos";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -16,7 +23,6 @@ import {
   Image,
   Modal,
   Pressable,
-  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -60,16 +66,18 @@ function statusLabel(status: ProjectExpenseStatus) {
 
 export function ProjectExpensesPanel({
   projectId,
+  archived,
   onLedgerChanged,
 }: {
   projectId: string;
+  archived?: boolean;
   onLedgerChanged?: () => Promise<void>;
 }) {
   const isDark = useColorScheme() === "dark";
   const styles = useMemo(() => makeStyles(isDark), [isDark]);
-  const [expenses, setExpenses] = useState<
-    Awaited<ReturnType<typeof getProjectExpenses>>
-  >([]);
+  const [expenses, setExpenses] = useState<ProjectExpenseWithNames[]>([]);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [permissions, setPermissions] = useState({
     canCreate: false,
     canReview: false,
@@ -89,46 +97,75 @@ export function ProjectExpensesPanel({
   const [unplanned, setUnplanned] = useState(false);
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
 
-  const reload = useCallback(async () => {
-    setError(null);
-    try {
-      const access = await getProjectExpensePermissions(projectId);
-      setPermissions(access);
-      setExpenses(await getProjectExpenses(projectId));
-      await onLedgerChanged?.();
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : "Shpenzimet nuk u ngarkuan.",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [projectId, onLedgerChanged]);
-
-  useEffect(() => {
-    let active = true;
-    getProjectExpensePermissions(projectId)
-      .then(async (access) => {
-        if (!active) return;
-        setPermissions(access);
-        const rows = await getProjectExpenses(projectId);
-        if (active) setExpenses(rows);
-      })
-      .catch((cause: unknown) => {
-        if (active)
+  const loadLedger = useCallback(
+    (signal?: AbortSignal) => {
+      return getProjectExpensePermissions(projectId)
+        .then(async (access) => {
+          if (signal?.aborted) return;
+          const page =
+            access.canViewAll || access.canCreate
+              ? await getProjectExpenses(projectId)
+              : { expenses: [], nextOffset: null };
+          if (signal?.aborted) return;
+          setPermissions(access);
+          setExpenses(page.expenses);
+          setNextOffset(page.nextOffset);
+        })
+        .catch((cause: unknown) => {
+          if (signal?.aborted) return;
+          setExpenses([]);
+          setNextOffset(null);
+          setPermissions({
+            canCreate: false,
+            canReview: false,
+            canViewAll: false,
+          });
           setError(
             cause instanceof Error
               ? cause.message
               : "Shpenzimet nuk u ngarkuan.",
           );
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [projectId]);
+        })
+        .finally(() => {
+          if (!signal?.aborted) setLoading(false);
+        });
+    },
+    [projectId],
+  );
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void loadLedger(controller.signal);
+    return () => controller.abort();
+  }, [loadLedger]);
+
+  async function reload() {
+    setLoading(true);
+    setError(null);
+    await loadLedger();
+    try {
+      await onLedgerChanged?.();
+    } catch {
+      setError("Pasqyra e buxhetit nuk u rifreskua. Provo përsëri.");
+    }
+  }
+
+  async function loadMore() {
+    if (nextOffset === null || loadingMore || loading || saving) return;
+    setLoadingMore(true);
+    setError(null);
+    try {
+      const page = await getProjectExpenses(projectId, nextOffset);
+      setExpenses((current) => mergeHistory(current, page.expenses));
+      setNextOffset(page.nextOffset);
+    } catch (cause) {
+      setError(
+        cause instanceof Error ? cause.message : "Shpenzimet nuk u ngarkuan.",
+      );
+    } finally {
+      setLoadingMore(false);
+    }
+  }
 
   function resetForm() {
     setDate(today());
@@ -220,15 +257,7 @@ export function ProjectExpensesPanel({
     }
   }
 
-  const totals = expenses.reduce(
-    (a, e) => {
-      if (e.status === "submitted") a.pending += e.amount;
-      if (e.status === "approved") a.approved += e.amount;
-      if (e.is_unplanned && e.status !== "rejected") a.unplanned += e.amount;
-      return a;
-    },
-    { pending: 0, approved: 0, unplanned: 0 },
-  );
+  const totals = useMemo(() => expenseTotals(expenses), [expenses]);
   return (
     <View style={styles.panel}>
       <View style={styles.header}>
@@ -238,9 +267,10 @@ export function ProjectExpensesPanel({
             Shëno përfituesin, arsyen dhe nëse shpenzimi ishte i paplanifikuar.
           </Text>
         </View>
-        {permissions.canCreate && (
+        {permissions.canCreate && !archived && (
           <Pressable
             accessibilityRole="button"
+            disabled={loading || loadingMore || saving}
             onPress={() => {
               setError(null);
               setModalOpen(true);
@@ -255,16 +285,19 @@ export function ProjectExpensesPanel({
         <Pressable
           accessibilityRole="button"
           style={styles.receiptButton}
-          disabled={saving}
+          disabled={saving || loadingMore}
           onPress={() => void reload()}
         >
           <Text style={styles.receiptButtonText}>Rifresko regjistrin</Text>
         </Pressable>
       )}
-      {expenses.length > 0 && (
+      {!loading && expenses.length > 0 && (
         <View style={styles.expense}>
           <Text style={styles.strong}>
             {permissions.canViewAll ? "Zërat e regjistrit" : "Zërat e mi"}
+          </Text>
+          <Text style={styles.muted}>
+            Përmbledhje vetëm për zërat e ngarkuar ({expenses.length})
           </Text>
           <Text style={styles.detail}>
             Miratuar · {money.format(totals.approved)}
@@ -285,7 +318,8 @@ export function ProjectExpensesPanel({
       {message && <Text style={styles.message}>{message}</Text>}
       {loading ? (
         <ActivityIndicator color={styles.accent} style={styles.loader} />
-      ) : !permissions.canViewAll && !permissions.canCreate ? (
+      ) : error && !expenses.length ? null : !permissions.canViewAll &&
+        !permissions.canCreate ? (
         <Text style={styles.empty}>
           Nuk ke leje për të parë ose regjistruar shpenzime në këtë projekt.
         </Text>
@@ -321,15 +355,15 @@ export function ProjectExpensesPanel({
             {expense.is_unplanned && (
               <Text style={styles.unplanned}>Shpenzim i paplanifikuar</Text>
             )}
-            {expense.receipt_path && !expense.receiptUrl && (
-              <Text style={styles.error}>Fotoja e faturës nuk u hap.</Text>
-            )}
-            {expense.receiptUrl && (
-              <Image
-                accessibilityLabel="Foto e faturës"
-                source={{ uri: expense.receiptUrl }}
-                style={styles.receiptPreview}
+            {expense.receipt ? (
+              <PrivatePhoto
+                key={expense.receipt.url ?? expense.receipt.path}
+                photo={expense.receipt}
+                label={`${expense.payee}, ${money.format(expense.amount)}`}
+                receipt
               />
+            ) : (
+              <Text style={styles.detail}>Pa foto të faturës</Text>
             )}
             {expense.review_note && (
               <Text style={styles.detail}>
@@ -359,14 +393,16 @@ export function ProjectExpensesPanel({
                 />
                 <View style={styles.actions}>
                   <Pressable
-                    disabled={saving}
+                    accessibilityRole="button"
+                    disabled={saving || loadingMore}
                     onPress={() => void review(expense.id, "rejected")}
                     style={[styles.reviewButton, styles.rejectButton]}
                   >
                     <Text style={styles.rejectText}>Refuzo</Text>
                   </Pressable>
                   <Pressable
-                    disabled={saving}
+                    accessibilityRole="button"
+                    disabled={saving || loadingMore}
                     onPress={() => void review(expense.id, "approved")}
                     style={[styles.reviewButton, styles.approveButton]}
                   >
@@ -378,6 +414,18 @@ export function ProjectExpensesPanel({
           </View>
         ))
       )}
+      {!loading && nextOffset !== null && (
+        <Pressable
+          accessibilityRole="button"
+          disabled={saving || loadingMore}
+          onPress={() => void loadMore()}
+          style={styles.receiptButton}
+        >
+          <Text style={styles.receiptButtonText}>
+            {loadingMore ? "Po ngarkohen…" : "Shpenzime më të hershme"}
+          </Text>
+        </Pressable>
+      )}
       <Modal
         animationType="slide"
         onRequestClose={() => {
@@ -388,10 +436,7 @@ export function ProjectExpensesPanel({
       >
         <View style={styles.backdrop}>
           <View style={styles.sheet}>
-            <ScrollView
-              contentContainerStyle={styles.form}
-              keyboardShouldPersistTaps="handled"
-            >
+            <FormScrollView contentContainerStyle={styles.form}>
               <Text style={styles.title}>Regjistro shpenzim</Text>
               <Field
                 label="Data (YYYY-MM-DD)"
@@ -517,7 +562,7 @@ export function ProjectExpensesPanel({
                   )}
                 </Pressable>
               </View>
-            </ScrollView>
+            </FormScrollView>
           </View>
         </View>
       </Modal>

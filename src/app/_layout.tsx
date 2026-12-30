@@ -1,11 +1,10 @@
 import { useEffect, useState } from "react";
 import { useSesioni, SesioniProvider } from "@/auth/sesioni";
 import { Stack } from "expo-router";
+import { KeyboardProvider } from "react-native-keyboard-controller";
 import * as Linking from "expo-linking";
-import {
-  eshteLidhjeRikthimi,
-  getInvitationCodeFromAuthUrl,
-} from "@/data/hyrja";
+import { isAuthCallback } from "@/data/hyrja";
+import { prepareNotifications } from "@/data/mobile-account";
 import {
   ActivityIndicator,
   Pressable,
@@ -22,30 +21,19 @@ function RootStack() {
     loading,
     error,
     passwordRecoveryPending,
-    setPasswordRecoveryPending,
-    invitationAcceptancePending,
-    setInvitationAcceptancePending,
     refreshSession,
   } = useSesioni();
   const [authLinkChecked, setAuthLinkChecked] = useState(false);
   const [authLinkError, setAuthLinkError] = useState<string | null>(null);
+  useEffect(() => {
+    void prepareNotifications().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     let active = true;
+    const callback = Linking.createURL("hyrja");
     const inspectLink = (url: string) => {
-      if (
-        !/[?#&](code|access_token|token_hash|invite_code|error_description)=/.test(
-          url,
-        )
-      )
-        return;
-      setAuthLink(url);
-      if (eshteLidhjeRikthimi(url)) {
-        setPasswordRecoveryPending(true);
-      }
-      if (getInvitationCodeFromAuthUrl(url)) {
-        setInvitationAcceptancePending(true);
-      }
+      if (isAuthCallback(url, callback)) setAuthLink(url);
     };
     const subscription = Linking.addEventListener("url", ({ url }) => {
       inspectLink(url);
@@ -72,7 +60,7 @@ function RootStack() {
       active = false;
       subscription.remove();
     };
-  }, [setAuthLink, setInvitationAcceptancePending, setPasswordRecoveryPending]);
+  }, [setAuthLink]);
 
   if (loading || !authLinkChecked) {
     return (
@@ -116,25 +104,17 @@ function RootStack() {
   return (
     <Stack>
       <Stack.Protected
-        guard={
-          Boolean(session) &&
-          !authLink &&
-          !passwordRecoveryPending &&
-          !invitationAcceptancePending
-        }
+        guard={Boolean(session) && !authLink && !passwordRecoveryPending}
       >
         <Stack.Screen name="index" />
         <Stack.Screen name="projects/[section]" />
         <Stack.Screen name="artikull/[id]" />
         <Stack.Screen name="kompania" />
+        <Stack.Screen name="llogaria" options={{ title: "Llogaria" }} />
+        <Stack.Screen name="draftet" options={{ title: "Pa internet" }} />
       </Stack.Protected>
       <Stack.Protected
-        guard={
-          !session ||
-          Boolean(authLink) ||
-          passwordRecoveryPending ||
-          invitationAcceptancePending
-        }
+        guard={!session || Boolean(authLink) || passwordRecoveryPending}
       >
         <Stack.Screen name="hyrja" options={{ headerShown: false }} />
       </Stack.Protected>
@@ -145,9 +125,11 @@ function RootStack() {
 
 export default function RootLayout() {
   return (
-    <SesioniProvider>
-      <RootStack />
-    </SesioniProvider>
+    <KeyboardProvider>
+      <SesioniProvider>
+        <RootStack />
+      </SesioniProvider>
+    </KeyboardProvider>
   );
 }
 

@@ -21,7 +21,11 @@ const sections = [
   ],
   [
     "Ruajtja dhe kërkesat",
-    "Sesioni ruhet në pajisje. Dil nga llogaria në pajisjet e përbashkëta. Heqja nga kompania ndërpret qasjen në të dhënat e saj. Historiku i punës mbetet në sistem. Për korrigjime, fshirje të të dhënave ose mbyllje të llogarisë, kontakto administratorin e kompanisë që të ftoi ose ekipin e BuildMaster gjatë provës.",
+    "Sesioni ruhet në pajisje. Te Llogaria mund të fshish llogarinë pas konfirmimit të fjalëkalimit. Nëse je themelues me ekip aktiv, transfero së pari pronësinë. Profili, anëtarësitë dhe pikat e tua GPS hiqen. Raportet, fotot dhe historiku financiar me identifikuesin e autorit mbeten për kompaninë. Për korrigjimin ose fshirjen e përmbajtjes brenda tyre kontakto administratorin gjatë provës.",
+  ],
+  [
+    "Draftet, eksportet dhe njoftimet",
+    "Lista e projekteve të fundit dhe draftet me fotot e zgjedhura ruhen të enkriptuara në telefon, edhe pas daljes. Pastroji te Llogaria në secilën pajisje. PDF-ja mund të përmbajë emra dhe përshkrime pune. Kopjet që ndan nuk kontrollohen nga aplikacioni. Me lejen tënde, identifikuesi i njoftimeve të telefonit regjistrohet në server për dërgim përmes Expo dhe shërbimit të platformës. Mund ta çaktivizosh te Llogaria.",
   ],
 ];
 export default function Privacy() {
@@ -45,7 +49,7 @@ export default function Privacy() {
         <Text style={{ color, fontSize: 26, fontWeight: "700" }}>
           BuildMaster · Privatësia
         </Text>
-        <Text style={{ color }}>Versioni për provë · 19 dhjetor 2026</Text>
+        <Text style={{ color }}>Versioni për provë · 30 dhjetor 2026</Text>
         {sections.map(([heading, body]) => (
           <View key={heading} style={{ gap: 6 }}>
             <Text

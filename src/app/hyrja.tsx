@@ -3,10 +3,8 @@ import {
   Alert,
   Image,
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
-  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -14,6 +12,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { FormScrollView } from "@/components/FormScrollView";
 import { Link, Stack } from "expo-router";
 import * as Linking from "expo-linking";
 import {
@@ -21,7 +20,6 @@ import {
   dilNgaLlogaria,
   EmailLimitError,
   ExistingAccountError,
-  eshteLidhjeRikthimi,
   getInvitationCodeFromAuthUrl,
   hyNeLlogari,
   krijoLlogari,
@@ -38,12 +36,7 @@ type AuthMode = "login" | "signup" | "forgot" | "updatePassword";
 
 export default function HyrjaScreen() {
   const isDark = useColorScheme() === "dark";
-  const {
-    authLink,
-    setAuthLink,
-    setPasswordRecoveryPending,
-    setInvitationAcceptancePending,
-  } = useSesioni();
+  const { authLink, setAuthLink, setPasswordRecoveryPending } = useSesioni();
   const [mode, setMode] = useState<AuthMode>(() =>
     Platform.OS === "web" &&
     typeof window !== "undefined" &&
@@ -89,48 +82,27 @@ export default function HyrjaScreen() {
     }
   }, [authLink]);
 
-  const processedLinks = useRef(new Set<string>());
+  const processingLink = useRef(false);
 
   useEffect(() => {
-    if (!authLink || processedLinks.current.has(authLink)) return;
+    if (!authLink || processingLink.current) return;
+    processingLink.current = true;
 
     async function handleAuthLink(url: string) {
-      if (processedLinks.current.has(url)) return;
-      processedLinks.current.add(url);
-
-      let isRecovery = false;
-      let invitationCode: string | null = null;
-
       try {
-        isRecovery = eshteLidhjeRikthimi(url);
-        invitationCode = getInvitationCodeFromAuthUrl(url);
-
-        if (invitationCode) {
-          setInvitationAcceptancePending(true);
-        }
-
+        const invitationCode = getInvitationCodeFromAuthUrl(url);
         const result = await trajtoLidhjenAuth(url);
+        if (!result)
+          throw new Error("Lidhja është e paplotë. Kërko një lidhje të re.");
         if (invitationCode) {
-          if (!result)
-            throw new Error(
-              "Ftesa nuk u verifikua. Kërko një kod nga drejtuesi.",
-            );
-          const organizationId = await acceptCompanyInvitation(invitationCode);
-          await setDefaultOrganization(organizationId);
-          setInvitationAcceptancePending(false);
+          // The email session is valid even if joining the company fails.
           setPasswordRecoveryPending(true);
           switchMode("updatePassword");
+          const organizationId = await acceptCompanyInvitation(invitationCode);
+          await setDefaultOrganization(organizationId);
           setMessage(
             "U bashkove me kompaninë. Vendos fjalëkalimin për hyrjet e ardhshme.",
           );
-          return;
-        }
-
-        if (!result) {
-          if (isRecovery) {
-            setPasswordRecoveryPending(false);
-            setMode("login");
-          }
           return;
         }
 
@@ -142,13 +114,6 @@ export default function HyrjaScreen() {
           setMessage("Emaili u verifikua. Tani mund të hysh në llogari.");
         }
       } catch (cause) {
-        if (invitationCode) {
-          setInvitationAcceptancePending(false);
-        }
-        if (isRecovery) {
-          setPasswordRecoveryPending(false);
-          setMode("login");
-        }
         setError(
           cause instanceof Error
             ? cause.message
@@ -158,16 +123,12 @@ export default function HyrjaScreen() {
     }
 
     void handleAuthLink(authLink).finally(() => {
+      processingLink.current = false;
       setAuthLink(null);
       if (Platform.OS === "web")
         window.history.replaceState(null, "", window.location.pathname);
     });
-  }, [
-    authLink,
-    setAuthLink,
-    setInvitationAcceptancePending,
-    setPasswordRecoveryPending,
-  ]);
+  }, [authLink, setAuthLink, setPasswordRecoveryPending]);
 
   async function handleSubmit() {
     const normalizedEmail = email.trim().toLowerCase();
@@ -276,12 +237,8 @@ export default function HyrjaScreen() {
   return (
     <SafeAreaView style={[styles.safeArea, isDark && styles.safeAreaDark]}>
       <Stack.Screen options={{ title: "Hyrja", headerShown: false }} />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-        style={styles.keyboard}
-      >
-        <ScrollView
-          keyboardShouldPersistTaps="handled"
+      <View style={styles.keyboard}>
+        <FormScrollView
           contentContainerStyle={{
             flexGrow: 1,
             justifyContent: "center",
@@ -423,8 +380,22 @@ export default function HyrjaScreen() {
                 </Text>
               </Pressable>
             )}
-            {error && <Text style={styles.error}>{error}</Text>}
-            {message && <Text style={styles.message}>{message}</Text>}
+            {error && (
+              <Text
+                accessibilityRole="alert"
+                style={[styles.error, isDark && styles.errorDark]}
+              >
+                {error}
+              </Text>
+            )}
+            {message && (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.message, isDark && styles.messageDark]}
+              >
+                {message}
+              </Text>
+            )}
 
             <Pressable
               accessibilityRole="button"
@@ -435,7 +406,7 @@ export default function HyrjaScreen() {
                 (pressed || busy || pauseSubmit) && styles.pressed,
               ]}
             >
-              {busy ? (
+              {busy || authLink ? (
                 <ActivityIndicator color="#ffffff" />
               ) : (
                 <Text style={styles.submitText}>
@@ -456,7 +427,7 @@ export default function HyrjaScreen() {
               <>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={busy}
+                  disabled={busy || !!authLink}
                   onPress={() => {
                     switchMode("forgot");
                   }}
@@ -472,7 +443,7 @@ export default function HyrjaScreen() {
                 </Pressable>
                 <Pressable
                   accessibilityRole="button"
-                  disabled={busy}
+                  disabled={busy || !!authLink}
                   onPress={() => {
                     switchMode("signup");
                   }}
@@ -490,7 +461,7 @@ export default function HyrjaScreen() {
             {(mode === "signup" || mode === "forgot") && (
               <Pressable
                 accessibilityRole="button"
-                disabled={busy}
+                disabled={busy || !!authLink}
                 onPress={() => {
                   switchMode("login");
                 }}
@@ -505,7 +476,7 @@ export default function HyrjaScreen() {
             {mode === "updatePassword" && (
               <Pressable
                 accessibilityRole="button"
-                disabled={busy}
+                disabled={busy || !!authLink}
                 onPress={() => void cancelPasswordRecovery()}
                 style={styles.modeButton}
               >
@@ -525,8 +496,8 @@ export default function HyrjaScreen() {
               Privatësia e të dhënave
             </Link>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+        </FormScrollView>
+      </View>
     </SafeAreaView>
   );
 }
@@ -581,5 +552,7 @@ const styles = StyleSheet.create({
   modeButton: { alignItems: "center", marginTop: 18, padding: 8 },
   modeText: { color: "#355d86", fontSize: 14, fontWeight: "600" },
   error: { marginBottom: 12, color: "#a33b32", fontSize: 13, lineHeight: 19 },
+  errorDark: { color: "#ffaaa2" },
+  messageDark: { color: "#92e0af" },
   message: { marginBottom: 12, color: "#247248", fontSize: 13, lineHeight: 19 },
 });
